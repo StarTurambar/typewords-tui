@@ -97,9 +97,40 @@ pub fn max_scroll(app: &App) -> u16 {
 }
 
 /// 下方内容区的行数（滚动上限、滚动条命中与自动滚回选中日用）。
-/// 正文右侧留 1 列给滚动条。
-fn body_line_count(app: &App, list_width: u16) -> usize {
-    body_lines(app, list_width.saturating_sub(1) as usize, &app.theme()).len()
+///
+/// 按「正文由哪几段组成」直接算，**不构建 `Line`**：`set_viewport` 每次
+/// 尺寸变化都会经 `clamp_page_scroll` 问一次上限，而拖动窗口边缘一次能产生
+/// 几十个 resize 事件。早期实现为了拿到行数把整页正文重建一遍，实测每个
+/// resize 事件 5.70 ms / 1,772 次分配 / 807 KB。
+///
+/// 结构与 [`body_lines`] 一一对应（日历 2 行表头 + 每周 1 行、空行、选中日明细、
+/// 空行、最近 N 天标题 + 每天 1 行）。两份实现必须一起改：`body_scroll_state`
+/// 里有 `debug_assert_eq!` 用真的拼出来的行数校验它，测试与 dev 构建会立刻发现漂移。
+fn body_line_count(app: &App) -> usize {
+    let aggregate = app.daily_aggregate();
+    if app.stats_by_dict {
+        // `dict_lines`：每本有记录的词典一行，全都没有记录时一行占位。
+        let rows = aggregate
+            .per_dict
+            .iter()
+            .filter(|map| !map.is_empty())
+            .count();
+        return rows.max(1);
+    }
+    let Some(grid) = calendar_grid(app.stats_month.0, app.stats_month.1) else {
+        return 0;
+    };
+    let weeks = (grid.leading + grid.last_day as usize).div_ceil(7);
+    // `day_detail_lines`：标题 1 行 + 每本当天有记录的词典 1 行（最多 6 行）。
+    let breakdown = aggregate
+        .per_dict
+        .iter()
+        .filter(|map| map.contains_key(&app.stats_day))
+        .count()
+        .min(6);
+    // `recent_days`：最近 `RECENT_DAYS` 个有记录的日子，一个都没有时一行占位。
+    let recent = aggregate.all.len().min(RECENT_DAYS).max(1);
+    2 + weeks + 1 + (1 + breakdown) + 1 + 1 + recent
 }
 
 /// 日历里选中日期在正文中的行号：月份标题与星期表头各占一行，
@@ -207,7 +238,7 @@ fn calendar_grid(year: i32, month: u32) -> Option<CalendarGrid> {
 fn calendar_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
     let (year, month) = app.stats_month;
     let today = insights::today();
-    let studied = insights::studied_days(&app.boot.base);
+    let studied = insights::studied_days(&app.daily_aggregate());
     let Some(grid) = calendar_grid(year, month) else {
         return Vec::new();
     };
@@ -301,7 +332,7 @@ fn calendar_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
 /// 选中日的各词典明细。
 fn day_detail_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
     let day = app.stats_day;
-    let breakdown = insights::day_breakdown(&app.boot.base, day);
+    let breakdown = insights::day_breakdown(&app.boot.base, &app.daily_aggregate(), day);
     let mut lines = vec![Line::from(vec![
         Span::styled(
             format!("  {}", day.format("%Y-%m-%d")),
@@ -338,7 +369,7 @@ fn day_detail_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
 
 /// 各词典累计。
 fn dict_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
-    let totals = insights::dict_totals(&app.boot.base);
+    let totals = insights::dict_totals(&app.boot.base, &app.daily_aggregate());
     let mut lines: Vec<Line<'static>> = Vec::new();
     for (name, value) in totals.iter() {
         if value.days == 0 && value.total == 0 {
@@ -372,7 +403,7 @@ fn render_tiles(app: &App, frame: &mut Frame, layout: &StatsLayout, theme: &Them
     if layout.tiles.height == 0 || layout.tiles.width == 0 {
         return;
     }
-    let totals = insights::totals(&app.boot.base);
+    let totals = insights::totals(&app.daily_aggregate());
     let accuracy = insights::accuracy(&totals);
     let entries: [(&str, String, Option<String>); 6] = [
         ("累计时长", format_duration(totals.spend), None),
@@ -509,11 +540,20 @@ pub fn targets(app: &App, content: Rect) -> Vec<crate::ui::target::Target> {
 
 /// 正文的滚动状态（偏移、总行数、可见行数），滚动上限与滚动条命中共用。
 fn body_scroll_state(app: &App, layout: &StatsLayout) -> widgets::ScrollbarState {
-    widgets::ScrollbarState::new(
-        app.stats_scroll as usize,
-        body_line_count(app, layout.list.width),
-        layout.visible,
-    )
+    // 「便宜的行数」与「真的拼出来的行数」必须一致：两份实现漂移会让滚动条
+    // 点不到底或滚出一片空白。debug 构建（含全部测试）里顺手校验一次，
+    // release 不付这份钱。
+    debug_assert_eq!(
+        body_line_count(app),
+        body_lines(
+            app,
+            layout.list.width.saturating_sub(1) as usize,
+            &app.theme()
+        )
+        .len(),
+        "统计页正文的行数必须与真的拼出来的行数一致"
+    );
+    widgets::ScrollbarState::new(app.stats_scroll as usize, body_line_count(app), layout.visible)
 }
 
 /// 正文滚动条所在的最右一列（绘制与命中共用）。
@@ -663,7 +703,7 @@ fn body_lines(app: &App, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     lines.extend(day_detail_lines(app, theme));
     lines.push(Line::from(""));
 
-    let days = insights::recent_days(&app.boot.base, RECENT_DAYS);
+    let days = insights::recent_days(&app.daily_aggregate(), RECENT_DAYS);
     lines.push(Line::from(Span::styled(
         format!("  最近 {RECENT_DAYS} 天（{} 天有记录）", days.len()),
         Style::default().fg(theme.muted),

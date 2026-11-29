@@ -23,7 +23,7 @@ use crate::domain::flow::navigator::{Notice, NoticeLevel};
 use crate::domain::rng::{self, Rng, shuffle};
 use crate::domain::session::{PracticeSession, cache_from_compact, cache_to_compact};
 use crate::domain::shortcut::{ShortcutAction, ShortcutMap};
-use crate::domain::statistics::DayTotals;
+use crate::domain::statistics::{DailyAggregate, DayTotals};
 use crate::domain::study_task::{create_shuffle_task, create_study_task, effective_review_ratio};
 use crate::domain::timer;
 use crate::domain::types::{
@@ -42,12 +42,14 @@ pub mod focus;
 pub mod keymap;
 pub mod mouse;
 pub mod screen;
+pub mod stats_cache;
 pub mod words_cache;
 
 pub use action::Action;
 pub use dicts::{DictEntry, DictEntryKind};
 pub use focus::FocusDir;
 pub use screen::{ContentKind, ListPage};
+pub use stats_cache::StatsCache;
 pub use words_cache::WordsFilterCache;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -773,6 +775,11 @@ pub struct App {
     /// 渲染路径只有 `&App`（`ui` 只读、不改状态），而缓存是纯派生数据，
     /// 不参与任何语义判定。
     words_cache: RefCell<WordsFilterCache>,
+    /// 按日聚合的缓存（见 [`StatsCache`]）。
+    ///
+    /// 与 `words_cache` 同一套做法：主页 / 统计页一帧要问好几次聚合，而渲染
+    /// 路径只有 `&App`；缓存是纯派生数据，不参与任何语义判定。
+    stats_cache: RefCell<StatsCache>,
     /// 当前词典词表的版本号：词条增删改、排序、换词典时推进。
     ///
     /// 词数不变但内容变了的改动（排序、改词条）只能靠它让缓存失效，
@@ -1002,6 +1009,7 @@ impl App {
             words_marked: Vec::new(),
             words_sort: crate::domain::wordbook::SortOrder::Normal,
             words_cache: RefCell::new(WordsFilterCache::default()),
+            stats_cache: RefCell::new(StatsCache::default()),
             words_rev: 0,
             word_edit: None,
             article_books: Vec::new(),
@@ -1436,10 +1444,35 @@ impl App {
         self.article_unreadable.is_none() && self.store.practice_article_exists()
     }
 
+    /// 按日聚合（跨词典一份 + 每本词典各一份），按数据指纹缓存。
+    ///
+    /// 主页与统计页一帧里会问好几次（累计、本周七天、有记录的日子、最近 14 天、
+    /// 每本词典累计、选中日明细），每次都要把全部统计记录遍历一遍；这里按
+    /// [`DailyAggregate::fingerprint`] 缓存，键不变就复用。
+    pub fn daily_aggregate(&self) -> Rc<DailyAggregate> {
+        let key = DailyAggregate::fingerprint(&self.boot.base);
+        {
+            let cache = self.stats_cache.borrow();
+            if cache.is_valid(key) {
+                return cache.aggregate();
+            }
+        }
+        let aggregate = DailyAggregate::build(&self.boot.base);
+        self.stats_cache.borrow_mut().store(key, aggregate);
+        self.stats_cache.borrow().aggregate()
+    }
+
+    /// 按日聚合重算过几次（回归测试用来断言「一帧最多算一次」）。
+    pub fn stats_computations(&self) -> u64 {
+        self.stats_cache.borrow().computations()
+    }
+
     pub fn refresh_stats(&mut self) {
         let today = chrono::Local::now().date_naive();
         // 复用按日聚合：跨天会话的计数只归开始日，避免重复累计。
-        let totals = crate::domain::statistics::daily_totals(&self.boot.base)
+        let totals = self
+            .daily_aggregate()
+            .all
             .get(&today)
             .copied()
             .unwrap_or_default();

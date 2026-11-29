@@ -626,7 +626,7 @@ fn render_stats(
         return;
     }
     let tile_height = tiles.height.max(1);
-    let totals = insights::totals(&app.boot.base);
+    let totals = insights::totals(&app.daily_aggregate());
     let compact = tile_width < 15;
     let entries = [
         (
@@ -693,7 +693,7 @@ fn render_week(app: &App, frame: &mut Frame, rect: Rect, theme: &Theme) {
         return;
     }
     let today = insights::today();
-    let days = insights::week_days(&app.boot.base, today);
+    let days = insights::week_days(&app.daily_aggregate(), today);
     let column = (rect.width / 7).max(1);
     let monday = today - chrono::Days::new(u64::from(today.weekday().num_days_from_monday()));
     for (index, day) in days.iter().enumerate() {

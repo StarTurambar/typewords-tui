@@ -1192,7 +1192,7 @@ fn leaving_practice_early_keeps_the_time_spent() {
 
     // 中途退出：统计留在断点缓存里，还没落盘。
     app.leave_practice();
-    let totals = typewords_tui::ui::insights::totals(&app.boot.base);
+    let totals = typewords_tui::ui::insights::totals(&app.daily_aggregate());
     assert_eq!(totals.spend, 0, "中途退出时统计应留在缓存里，还没落盘");
 
     // 续练：接着上次那一轮，累计的用时不能归零。
@@ -1226,7 +1226,7 @@ fn a_resumed_round_records_its_whole_time_on_settle() {
     }
     assert!(app.summary.is_some(), "应弹出结算");
 
-    let totals = typewords_tui::ui::insights::totals(&app.boot.base);
+    let totals = typewords_tui::ui::insights::totals(&app.daily_aggregate());
     assert!(
         totals.spend >= 10_000,
         "结算后学习时长应落进词典统计，实际 {}",
@@ -1258,7 +1258,7 @@ fn a_finished_session_records_its_time_exactly_once() {
         "会话完成后应弹出结算，summary={:?}",
         app.summary
     );
-    let after_settle = typewords_tui::ui::insights::totals(&app.boot.base).spend;
+    let after_settle = typewords_tui::ui::insights::totals(&app.daily_aggregate()).spend;
     assert!(
         after_settle >= 5_000,
         "结算后统计里应有这一轮的时长，实际 {after_settle}"
@@ -1266,7 +1266,7 @@ fn a_finished_session_records_its_time_exactly_once() {
 
     // 结算后再退出，不应重复记录
     app.apply_action(Action::SummaryHome);
-    let after_home = typewords_tui::ui::insights::totals(&app.boot.base).spend;
+    let after_home = typewords_tui::ui::insights::totals(&app.daily_aggregate()).spend;
     assert_eq!(after_home, after_settle, "结算后退出不应重复记录时长");
 }
 
