@@ -38,11 +38,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
 
+  # 测试也跑 macOS：`say` 参数、quarantine 属性、~/Library 数据目录这些只在
+  # macOS 上存在的路径，此前只靠发版 tag 的 arm64 冒烟兜底，回归要到用户手里才发现。
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

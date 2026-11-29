@@ -106,7 +106,7 @@ src/ 按目录分组（只记职责，不记文件数）：
 - tools/render-snapshot.py（JSON → PNG，需 Pillow，仅维护者用）。
 - scripts/sync-assets.mjs（同步上游词库 / 文章）、scripts/package.ps1 与 scripts/package.sh（本地打包，分别用于 Windows 与 Linux / macOS）、scripts/changelog.sh（从根目录 `CHANGELOG.md` 取某版本的发布说明，发布 workflow 与本地预览共用）。
 - assets/：list/word.json、list/article.json、dicts/en/word/CET4_T.json（2607 词）、dicts/en/article/NCE_1.json（5 篇）。
-- .github/workflows/ci.yml（fmt / clippy / Ubuntu + Windows 测试）、release.yml（`v*` tag 触发：先 `guard` 校验 tag、版本与 `CHANGELOG.md` 里该版本的小节、`verify` 跑与 ci.yml 同一套 fmt / clippy / 测试，全绿后才打五平台 tar.gz 并发布：Windows x86_64、Linux x86_64 gnu + musl、macOS arm64 与 x86_64；发布说明由 `scripts/changelog.sh` 从 `CHANGELOG.md` 提取）。
+- .github/workflows/ci.yml（fmt / clippy Ubuntu + Windows / 测试 Ubuntu + Windows + macOS）、release.yml（`v*` tag 触发：先 `guard` 校验 tag、版本与 `CHANGELOG.md` 里该版本的小节、`verify` 跑与 ci.yml 同一套 fmt / clippy / 测试，全绿后才打五平台 tar.gz 并发布：Windows x86_64、Linux x86_64 gnu + musl、macOS arm64 与 x86_64；发布说明由 `scripts/changelog.sh` 从 `CHANGELOG.md` 提取）。
 
 ## 5. 进程生命周期
 

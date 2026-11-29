@@ -63,14 +63,14 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
-  # 与 ci.yml 的 test 任务同一组命令与矩阵：tag 提交必须在 Ubuntu 与 Windows 上全绿。
+  # 与 ci.yml 的 test 任务同一组命令与矩阵：tag 提交必须在 Ubuntu、Windows 与 macOS 上全绿。
   verify-test:
     name: verify (test, ${{ matrix.os }})
     needs: guard
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -156,6 +156,13 @@ jobs:
             cat "$dir/doctor.txt" >&2
             exit 1
           fi
+      # musl 此前只打包 + 冒烟，测试代码从没在这个目标下编译过。这里只编译不运行，
+      # 让静态链接目标上的 cfg / 依赖差异至少在 tag 提交上暴露出来（musl 下跑测试还要处理
+      # 静态二进制与测试框架的差异，收益不如「能编译」这一条）。
+      - name: Compile tests for musl (no run)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        run: cargo test --locked --target x86_64-unknown-linux-musl --no-run
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}

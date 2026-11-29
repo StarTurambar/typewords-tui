@@ -560,6 +560,52 @@ fn release_runs_the_ci_suite_before_packaging() {
     );
 }
 
+/// 跨平台盲区（issue #22 X-5）：macOS 此前只在发版 tag 的 package 里被编译 + 冒烟，
+/// musl 只打包不编译测试代码。这里钉住两边：测试矩阵必须有 macOS，musl 目标要编译测试。
+#[test]
+fn test_matrix_covers_macos_and_musl_compiles_tests() {
+    let root = repo_root();
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .expect(".github/workflows/ci.yml 应存在");
+    let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+
+    let ci_jobs = workflow_jobs(&ci);
+    let ci_test = ci_jobs
+        .iter()
+        .find(|(name, _)| name == "test")
+        .expect("ci.yml 应有 test 作业");
+    assert!(
+        ci_test.1.iter().any(|line| line.contains("macos-latest")),
+        "ci.yml 的 test 矩阵应包含 macos-latest：macOS 专属代码与数据目录行为需要真机测试"
+    );
+
+    let release_jobs = workflow_jobs(&release);
+    let verify_test = release_jobs
+        .iter()
+        .find(|(name, _)| name == "verify-test")
+        .expect("release.yml 应有 verify-test 作业");
+    assert!(
+        verify_test
+            .1
+            .iter()
+            .any(|line| line.contains("macos-latest")),
+        "release.yml 的 verify-test 矩阵应与 ci.yml 一样包含 macos-latest"
+    );
+
+    let package = release_jobs
+        .iter()
+        .find(|(name, _)| name == "package")
+        .expect("release.yml 应有 package 作业");
+    assert!(
+        package
+            .1
+            .iter()
+            .any(|line| line.contains("--target x86_64-unknown-linux-musl --no-run")),
+        "musl 目标应编译一遍测试代码（cargo test --no-run），否则测试代码从未在静态目标下编译过"
+    );
+}
+
 /// 从 Cargo.toml 的 [package] 段读取 repository，用于核对 CHANGELOG.md 底部的链接定义。
 fn package_repository(root: &Path) -> String {
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml 应存在");
