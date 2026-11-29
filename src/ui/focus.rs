@@ -25,7 +25,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use crate::app::{Action, App, FocusDir, Screen};
+use crate::app::{Action, App, ContentKind, FocusDir, Screen};
 use crate::domain::shortcut::ShortcutAction;
 use crate::ui::home;
 use crate::ui::shell::{self, Nav};
@@ -51,22 +51,12 @@ pub enum NavOrientation {
 
 /// 该页面是否套外壳、共用两栏焦点模型。
 ///
-/// 练习页与文章跟打页是全屏页面，不画侧栏；单词测试页是专用答题页，
-/// 键位由键位表单独处理。这些页面不参与焦点导航。
+/// 只从 `Screen::content_kind` 派生，不再单独维护一份白名单：练习页、
+/// 文章跟打页与单词测试页是全屏页面（不画侧栏、键位由键位表单独处理），
+/// 分类表把这三个标成 `ContentKind::FullScreen`，其余页面都参与焦点导航。
+/// 新增 `Screen` 变体时分类表会编译失败，这里不需要跟着改。
 pub fn supports_focus(screen: Screen) -> bool {
-    matches!(
-        screen,
-        Screen::Home
-            | Screen::Articles
-            | Screen::DictPicker
-            | Screen::Stats
-            | Screen::Settings
-            | Screen::Words
-            | Screen::Flows
-            | Screen::Shortcuts
-            | Screen::AdvFsrs
-            | Screen::Help
-    )
+    screen.content_kind() != ContentKind::FullScreen
 }
 
 /// 当前是否启用键盘焦点导航。

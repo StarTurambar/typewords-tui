@@ -3,7 +3,8 @@
 use chrono::Datelike;
 
 use super::{
-    App, ConfirmAction, ConfirmFocus, ConfirmState, FocusDir, HelpTab, Screen, SummaryButton,
+    App, ConfirmAction, ConfirmFocus, ConfirmState, ContentKind, FocusDir, HelpTab, ListPage,
+    Screen, SummaryButton,
 };
 
 /// 权重输入框能否接受这个字符：数字 + 至多一个小数点，小数点后最多
@@ -644,25 +645,35 @@ impl App {
     /// 通用选择：把「列表 / 卡片光标」的语义集中在一处，各页面只负责把自己的
     /// 光标接进来，方向键行为因此完全一致（↑/↓ 移动、Enter 触发、Esc 返回）。
     ///
+    /// 分派依据是 `Screen::content_kind` 而不是 `Screen` 本身：分类表穷尽，
+    /// 列表页再用 `ListPage` 穷尽一层，新增页面漏接会编译失败而不是静默不动。
+    ///
     /// 文章页多一维（左栏书本 / 右栏文章），由 `article_pane_left` 区分；
     /// `←`/`→` 换栏。
     pub(crate) fn move_selection(&mut self, delta: i32) {
-        match self.screen {
-            Screen::DictPicker => self.move_dict_cursor(delta),
-            Screen::Settings => self.move_settings_cursor(delta),
-            Screen::AdvFsrs => self.move_adv_fsrs_cursor(delta),
-            Screen::Flows => self.move_flow_edit_cursor(delta),
-            Screen::Words => self.move_words_cursor(delta),
-            Screen::Shortcuts => self.move_shortcut_cursor(delta),
+        match self.screen.content_kind() {
+            ContentKind::List(page) => match page {
+                ListPage::DictPicker => self.move_dict_cursor(delta),
+                ListPage::Settings => self.move_settings_cursor(delta),
+                ListPage::AdvFsrs => self.move_adv_fsrs_cursor(delta),
+                ListPage::Flows => self.move_flow_edit_cursor(delta),
+                ListPage::Words => self.move_words_cursor(delta),
+                ListPage::Shortcuts => self.move_shortcut_cursor(delta),
+            },
             // 文章页：↑/↓ 在书本栏换书、在文章栏选文章；←/→ 切栏。
-            Screen::Articles => {
+            ContentKind::TwoPane => {
                 if self.article_pane_left {
                     self.move_article_book(delta)
                 } else {
                     self.move_article(delta)
                 }
             }
-            _ => {}
+            // 主页内容区走几何分带（move_content_focus）；统计页是日历、
+            // 帮助页是滚动正文，都没有「列表光标」这一层；全屏页不参与。
+            ContentKind::Targets
+            | ContentKind::Calendar
+            | ContentKind::Scroll
+            | ContentKind::FullScreen => {}
         }
     }
 
@@ -676,15 +687,23 @@ impl App {
     }
 
     pub(crate) fn activate_selection(&mut self) {
-        match self.screen {
-            Screen::DictPicker => self.activate_dict(self.dict_cursor),
-            Screen::Settings => self.activate_setting(self.settings_cursor),
-            Screen::AdvFsrs => self.activate_adv_fsrs(self.adv_fsrs_cursor),
-            Screen::Flows => self.activate_flow(),
-            Screen::Articles => self.select_article(),
-            Screen::Words => self.edit_current_word(),
-            Screen::Shortcuts => self.start_shortcut_capture(),
-            _ => {}
+        match self.screen.content_kind() {
+            ContentKind::List(page) => match page {
+                ListPage::DictPicker => self.activate_dict(self.dict_cursor),
+                ListPage::Settings => self.activate_setting(self.settings_cursor),
+                ListPage::AdvFsrs => self.activate_adv_fsrs(self.adv_fsrs_cursor),
+                ListPage::Flows => self.activate_flow(),
+                ListPage::Words => self.edit_current_word(),
+                ListPage::Shortcuts => self.start_shortcut_capture(),
+            },
+            ContentKind::TwoPane => self.select_article(),
+            // 主页内容区由 activate_home_content 执行几何目标上的 Action；
+            // 统计页 / 帮助页在 activate_page_selection 里各有自己的 Enter；
+            // 全屏页不参与。
+            ContentKind::Targets
+            | ContentKind::Calendar
+            | ContentKind::Scroll
+            | ContentKind::FullScreen => {}
         }
     }
 
@@ -693,60 +712,64 @@ impl App {
     /// 动不了的那次由调用方按几何决定是否跨到导航栏：宽屏内容区 ←、窄屏内容区
     /// 最顶部 ↑。统计页日历的左边缘（行首没有日期）也停住，正好把跨栏机会
     /// 留给 ←。
+    ///
+    /// 分派走 `Screen::content_kind`，五种内容区各自处理，没有「兜底不动」的
+    /// 分支——新增页面必须先选一个分类，方向键漏接会编译失败。
     pub(crate) fn move_selection_page(&mut self, direction: FocusDir) -> bool {
-        let forward = matches!(direction, FocusDir::Down | FocusDir::Right);
-        match (self.screen, direction) {
-            (Screen::Articles, FocusDir::Left) => {
-                if self.article_pane_left {
-                    false
-                } else {
-                    self.switch_selection_pane(true);
-                    true
+        match self.screen.content_kind() {
+            ContentKind::List(page) => self.move_list_page(page, direction),
+            ContentKind::TwoPane => self.move_article_page(direction),
+            ContentKind::Calendar => self.move_stats_page(direction),
+            ContentKind::Scroll => {
+                let before = self.help_scroll;
+                match direction {
+                    FocusDir::Up | FocusDir::Down => {
+                        self.scroll_help(if direction == FocusDir::Down { 1 } else { -1 });
+                        before != self.help_scroll
+                    }
+                    // 帮助页的 ← / → 是分页（键位表先接走），走到这里是没动。
+                    FocusDir::Left | FocusDir::Right => false,
                 }
             }
-            (Screen::Articles, FocusDir::Right) => {
-                if self.article_pane_left {
-                    self.switch_selection_pane(false);
-                    true
-                } else {
-                    false
-                }
-            }
-            (Screen::Articles, FocusDir::Up | FocusDir::Down) => {
-                let before = (
-                    self.article_book_cursor,
-                    self.article_cursor,
-                    self.article_pane_left,
-                );
-                self.move_selection(if forward { 1 } else { -1 });
-                before
-                    != (
-                        self.article_book_cursor,
-                        self.article_cursor,
-                        self.article_pane_left,
-                    )
-            }
-            (Screen::DictPicker, FocusDir::Up | FocusDir::Down) => {
+            // 主页内容区走 `move_content_focus` 的几何分带路径；全屏页不参与。
+            ContentKind::Targets | ContentKind::FullScreen => false,
+        }
+    }
+
+    /// 列表页的 ↑ / ↓：移动页面自己的光标，返回是否真的动了。
+    ///
+    /// 移动本身复用 `move_selection`，保证焦点导航与 `SelectUp` / `SelectDown`
+    /// 走同一条光标移动路径；这里只负责按页面比较自己的光标字段（流程页有
+    /// 三个，见下），调用方据此判断「页面光标到边了，该跨栏了」。
+    fn move_list_page(&mut self, page: ListPage, direction: FocusDir) -> bool {
+        let delta = match direction {
+            FocusDir::Up => -1,
+            FocusDir::Down => 1,
+            // 列表页没有横向操作，← / → 交回跨栏判定。
+            FocusDir::Left | FocusDir::Right => return false,
+        };
+        match page {
+            ListPage::DictPicker => {
                 let before = self.dict_cursor;
-                self.move_selection(if forward { 1 } else { -1 });
+                self.move_selection(delta);
                 before != self.dict_cursor
             }
-            (Screen::Settings, FocusDir::Up | FocusDir::Down) => {
+            ListPage::Settings => {
                 let before = self.settings_cursor;
-                self.move_selection(if forward { 1 } else { -1 });
+                self.move_selection(delta);
                 before != self.settings_cursor
             }
-            (Screen::AdvFsrs, FocusDir::Up | FocusDir::Down) => {
+            ListPage::AdvFsrs => {
                 let before = self.adv_fsrs_cursor;
-                self.move_selection(if forward { 1 } else { -1 });
+                self.move_selection(delta);
                 before != self.adv_fsrs_cursor
             }
-            (Screen::Words, FocusDir::Up | FocusDir::Down) => {
+            ListPage::Words => {
                 let before = self.words_cursor;
-                self.move_selection(if forward { 1 } else { -1 });
+                self.move_selection(delta);
                 before != self.words_cursor
             }
-            (Screen::Flows, FocusDir::Up | FocusDir::Down) => {
+            ListPage::Flows => {
                 // 流程页有三个光标：列表光标、节点光标（编辑态 ↑/↓）、步骤光标
                 // （编辑态 h/l）。只比 flow_cursor 会把「编辑态移动节点」误判成
                 // 页面光标没动，窄屏「最顶部 ↑ 进顶栏」就会在非首节点上抢走
@@ -756,7 +779,7 @@ impl App {
                     self.flow_node_cursor,
                     self.flow_step_cursor,
                 );
-                self.move_selection(if forward { 1 } else { -1 });
+                self.move_selection(delta);
                 before
                     != (
                         self.flow_cursor,
@@ -764,18 +787,48 @@ impl App {
                         self.flow_step_cursor,
                     )
             }
-            (Screen::Shortcuts, FocusDir::Up | FocusDir::Down) => {
+            ListPage::Shortcuts => {
                 let before = self.shortcut_cursor;
-                self.move_selection(if forward { 1 } else { -1 });
+                self.move_selection(delta);
                 before != self.shortcut_cursor
             }
-            (Screen::Stats, direction) => self.move_stats_page(direction),
-            (Screen::Help, FocusDir::Up | FocusDir::Down) => {
-                let before = self.help_scroll;
-                self.scroll_help(if forward { 1 } else { -1 });
-                before != self.help_scroll
+        }
+    }
+
+    /// 文章页的四个方向：← / → 换栏（在边缘时不动，交给跨栏判定），
+    /// ↑ / ↓ 在当前栏移动。
+    fn move_article_page(&mut self, direction: FocusDir) -> bool {
+        match direction {
+            FocusDir::Left => {
+                if self.article_pane_left {
+                    false
+                } else {
+                    self.switch_selection_pane(true);
+                    true
+                }
             }
-            _ => false,
+            FocusDir::Right => {
+                if self.article_pane_left {
+                    self.switch_selection_pane(false);
+                    true
+                } else {
+                    false
+                }
+            }
+            FocusDir::Up | FocusDir::Down => {
+                let before = (
+                    self.article_book_cursor,
+                    self.article_cursor,
+                    self.article_pane_left,
+                );
+                self.move_selection(if direction == FocusDir::Down { 1 } else { -1 });
+                before
+                    != (
+                        self.article_book_cursor,
+                        self.article_cursor,
+                        self.article_pane_left,
+                    )
+            }
         }
     }
 
@@ -822,12 +875,18 @@ impl App {
     }
 
     /// 非主页内容区 Enter：执行页面当前选中项。
+    ///
+    /// 与 `move_selection_page` 同一张分类表：统计页与帮助页有自己的 Enter，
+    /// 列表页与文章页交给 `activate_selection`，没有兜底分支。
     pub(crate) fn activate_page_selection(&mut self) {
-        match self.screen {
+        match self.screen.content_kind() {
             // 统计页的内容区是整块仪表盘：Enter 与 `v` 一样切换视图。
-            Screen::Stats => self.toggle_stats_view(),
-            Screen::Help => self.help_back(),
-            _ => self.activate_selection(),
+            ContentKind::Calendar => self.toggle_stats_view(),
+            ContentKind::Scroll => self.help_back(),
+            ContentKind::List(_) | ContentKind::TwoPane => self.activate_selection(),
+            // 主页内容区由 activate_home_content 执行几何目标上的 Action；
+            // 全屏页的 Enter 属于键入 / 答题，不走这条路径。
+            ContentKind::Targets | ContentKind::FullScreen => {}
         }
     }
 
