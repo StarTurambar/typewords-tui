@@ -11,6 +11,7 @@
 ### 新增
 
 - **`tw doctor` 报告音频可用性**：此前它只报路径、词库、存档与主题，朗读没声音时无从判断是「设置关掉了」还是「系统里根本没有 TTS 程序」。现在多一段「音频」：系统 TTS 走哪个程序（Windows `powershell` / macOS `say` / Linux `espeak-ng` 或回退的 `spd-say`）或缺什么，以及有道发音的解释器、`curl` 与播放器是否齐全。纯 PATH 探测，不起进程、不联网、不取锁。
+- **依赖升级提醒**：新增 `.github/dependabot.yml`，`cargo` 与 `github-actions` 每周一各开一批 PR（每个生态最多 5 个），只开 PR、不自动合并——升级会改 `Cargo.lock`，必须过一次全量验证（fmt / MSRV 1.90 / clippy / 三平台测试），发版仍只走 `v*` tag。许可证兼容性继续人工审，暂不引入 `deny.toml` 门禁。
 
 ### 变更
 
