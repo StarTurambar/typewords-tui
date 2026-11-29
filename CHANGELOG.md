@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- **Linux 上缺 `espeak-ng` 时真的会退回 `spd-say`**：文档与模块注释一直这么承诺，但 `tts::local_command` 只有 `espeak-ng` 一条路径——最小化安装的发行版上「单词发音」完全没声音，也不会降级。现在朗读前先探测 PATH：优先 `espeak-ng`，缺了用 `spd-say`（`-l` 传语言、`-r` 按百分比传语速），两个都没有就放弃本次运行的朗读；`docs/upstream-parity.md` 的平台说明同步。
+
 ## [0.4.2] - 2026-11-25
 
 以「界面不再骗人、存档不再丢」为主的一版：修掉跳组弹层缺标题行与单词测试页不显示题干这两处界面缺陷，以及 Windows 上存档因只读属性 / 瞬时占用而保存失败、`tw task` 静默删除单词断点、词库目录项的 `url` / `language` 越界、按天统计与拆天在极端时间戳下崩溃等会丢数据或静默失效的问题。存档格式不变（`dict.json` v4、`setting.json` v23、`practice-word.json` v2、`practice-article.json` v1），与 0.4.1 互通。

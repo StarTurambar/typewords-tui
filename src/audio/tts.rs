@@ -6,10 +6,15 @@
 //!   一次 .NET），又会被安全软件的「隐藏执行 PowerShell」规则每句拦一次，
 //!   多进程同时朗读还会抢麦。
 //! - macOS：`say`。
-//! - Linux：`espeak-ng`，退回 `spd-say`。这两个平台仍是一次朗读一个
-//!   即发即忘的子进程。
+//! - Linux：`espeak-ng`，缺了回退 `spd-say`（选择逻辑见 `select_program`，
+//!   探测见 `availability`）。这两个平台仍是一次朗读一个即发即忘的子进程。
 //!
 //! 所有路径都不阻塞界面：Windows 只往管道写一行，其余平台 `spawn` 后不等待。
+//! 非 Windows 平台在朗读前先做一次 PATH 预检，缺什么就放弃本次运行的朗读，
+//! 不让用户只听到「没声音」。
+
+#[cfg(not(windows))]
+use std::sync::OnceLock;
 
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
@@ -81,9 +86,10 @@ while ($null -ne ($line = $reader.ReadLine())) {
 /// 非 Windows：一次朗读一个即发即忘的子进程。
 #[cfg(not(windows))]
 fn speak_once(text: &str, voice: &str, speed: f64) {
-    let Some(mut command) = local_command(text, voice, speed) else {
+    let Ok(program) = availability() else {
         return;
     };
+    let mut command = local_command(program, text, voice, speed);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -92,35 +98,70 @@ fn speak_once(text: &str, voice: &str, speed: f64) {
     let _ = command.spawn();
 }
 
-/// 非 Windows 的朗读命令：macOS 用 `say`，Linux 用 `espeak-ng`。
+/// 非 Windows 的朗读命令：macOS 用 `say`，Linux 用 `espeak-ng` / `spd-say`。
 #[cfg(not(windows))]
-fn local_command(text: &str, voice: &str, speed: f64) -> Option<Command> {
+fn local_command(program: &'static str, text: &str, voice: &str, speed: f64) -> Command {
     let speed = speed.clamp(0.5, 3.0);
-    if cfg!(target_os = "macos") {
-        let mut command = Command::new("say");
-        if !voice.is_empty() {
-            command.arg("-v").arg(voice);
+    let mut command = Command::new(program);
+    match program {
+        "say" => {
+            if !voice.is_empty() {
+                command.arg("-v").arg(voice);
+            }
+            // say 的语速是「字/分钟」，默认 175
+            command.arg("-r").arg((175.0 * speed).round().to_string());
         }
-        // say 的语速是「字/分钟」，默认 175
-        command.arg("-r").arg((175.0 * speed).round().to_string());
-        command.arg(text);
-        return Some(command);
-    }
-    if cfg!(unix) {
-        let mut espeak = Command::new("espeak-ng");
-        if !voice.is_empty() {
-            espeak.arg("-v").arg(voice);
+        "spd-say" => {
+            // spd-say 的速率是百分比（-100~100），不是字/分钟；-w 会阻塞，不能加。
+            if !voice.is_empty() {
+                command.arg("-l").arg(voice);
+            }
+            let percent = ((speed - 1.0) * 100.0).round().clamp(-100.0, 100.0) as i32;
+            command.arg("-r").arg(percent.to_string());
         }
-        espeak.arg("-s").arg((175.0 * speed).round().to_string());
-        espeak.arg(text);
-        return Some(espeak);
+        _ => {
+            // espeak-ng：-v 是音色、-s 是字/分钟
+            if !voice.is_empty() {
+                command.arg("-v").arg(voice);
+            }
+            command.arg("-s").arg((175.0 * speed).round().to_string());
+        }
     }
-    None
+    command.arg(text);
+    command
 }
 
-/// 当前平台是否支持系统 TTS。
-pub fn is_supported() -> bool {
-    cfg!(any(target_os = "windows", target_os = "macos", unix))
+/// 非 Windows 的系统 TTS 可用性：`Ok(程序名)` / `Err(原因)`。
+///
+/// 探测结果在一次运行里只算一次（PATH 运行期不变），每个新词都重扫一遍没有
+/// 意义。调用方在 `Err` 时直接放弃朗读。
+#[cfg(not(windows))]
+pub(crate) fn availability() -> Result<&'static str, String> {
+    static AVAILABILITY: OnceLock<Result<&'static str, String>> = OnceLock::new();
+    AVAILABILITY.get_or_init(probe_availability).clone()
+}
+
+#[cfg(not(windows))]
+fn probe_availability() -> Result<&'static str, String> {
+    #[cfg(target_os = "macos")]
+    return if super::has_program("say") {
+        Ok("say")
+    } else {
+        Err("PATH 里找不到 say".to_string())
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return select_program(super::has_program)
+        .ok_or_else(|| "PATH 里找不到 espeak-ng 与 spd-say".to_string());
+    #[cfg(not(unix))]
+    return Err("当前平台没有系统 TTS".to_string());
+}
+
+/// 在 `espeak-ng` 与 `spd-say` 之间选一个：优先 `espeak-ng`，缺了才回退。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn select_program(available: impl Fn(&str) -> bool) -> Option<&'static str> {
+    ["espeak-ng", "spd-say"]
+        .into_iter()
+        .find(|program| available(program))
 }
 
 /// Windows 的常驻会话。
@@ -294,13 +335,50 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn say_platforms_build_a_per_call_command() {
-        let command = local_command("hello", "Samantha", 1.0).expect("macOS / Linux 应能构造命令");
         let program = if cfg!(target_os = "macos") {
             "say"
         } else {
             "espeak-ng"
         };
+        let command = local_command(program, "hello", "Samantha", 1.0);
         assert_eq!(command.get_program(), std::ffi::OsStr::new(program));
+    }
+
+    /// Linux 上 `espeak-ng` 优先，缺了才回退 `spd-say`；两个都没有就放弃。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn espeak_ng_is_preferred_and_spd_say_is_the_fallback() {
+        assert_eq!(
+            select_program(|program| program == "espeak-ng" || program == "spd-say"),
+            Some("espeak-ng")
+        );
+        assert_eq!(
+            select_program(|program| program == "spd-say"),
+            Some("spd-say"),
+            "没有 espeak-ng 时必须退回 spd-say"
+        );
+        assert_eq!(select_program(|_| false), None);
+    }
+
+    /// `spd-say` 的语速是百分比、语言用 `-l`，与 espeak-ng 的参数完全不同。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn spd_say_uses_language_and_percent_rate() {
+        let args = |speed: f64| -> Vec<String> {
+            local_command("spd-say", "hello", "en", speed)
+                .get_args()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |args: &[String], flag: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        let slow = args(0.5);
+        assert!(has(&slow, "-l", "en"), "语言应走 -l：{slow:?}");
+        assert!(has(&slow, "-r", "-50"), "0.5 倍速应映射到 -50%：{slow:?}");
+        let fast = args(3.0);
+        assert!(has(&fast, "-r", "100"), "3 倍速应映射到 +100%：{fast:?}");
     }
 
     #[test]
