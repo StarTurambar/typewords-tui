@@ -437,3 +437,35 @@ fn clicking_a_filtered_row_selects_that_row() {
         .clone();
     assert_eq!(selected, expected_word, "选中的应是那一行显示的词条");
 }
+/// `o` 排序只改本次运行里的顺序，不重写词条文件（issue #24 P3-3）。
+///
+/// `words_sort` 不是存档字段（重启恒为「原序」），早先却把顺序写进词条文件：
+/// 重启后页头说「原序」、实际是字母序，两边本来就不一致，代价是每按一次 `o`
+/// 整本词库重写一遍（2607 词 51 ms、2 万词 126 ms，还没算 fsync）。
+#[test]
+fn sorting_words_is_view_only_and_keeps_the_dict_file_untouched() {
+    let fixture = common::Fixture::new();
+    let mut app = typewords_tui::app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let path = fixture
+        .assets()
+        .join("dicts")
+        .join("en")
+        .join("word")
+        .join("toy.json");
+    let before = std::fs::read(&path).expect("读词条文件");
+
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char('w'));
+    // 原序 → 正序 → 倒序：fixture 的词是 word00..word11，倒序能看出顺序真的变了。
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('o'));
+
+    let dict = app.boot.base.study_dict().expect("当前词库");
+    let words: Vec<&str> = dict.words.iter().map(|word| word.word.as_str()).collect();
+    let mut expected = words.clone();
+    expected.sort_by_cached_key(|word| std::cmp::Reverse(word.to_lowercase()));
+    assert_eq!(words, expected, "倒序应把词条按字母倒着排好");
+
+    let after = std::fs::read(&path).expect("读词条文件");
+    assert_eq!(after, before, "排序是视图操作，不该重写词条文件");
+}

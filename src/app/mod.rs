@@ -3527,6 +3527,18 @@ impl App {
     }
 
     /// 切换词条排序方式。
+    ///
+    /// 排序是**视图操作**，只改本次运行里的词条顺序，不写盘：
+    ///
+    /// - `words_sort` 本来就不是存档字段（重启恒为「原序」），早先把顺序写进
+    ///   词条文件，重启后页头说「原序」、实际却是字母序，两边本来就不一致；
+    /// - 早先每按一次 `o` 都要 `to_string_pretty` 整本词库 + 原子写 + 再存一次
+    ///   `dict.json`：2607 词实测 51 ms、2 万词 126 ms 的界面冻结，还没算 fsync
+    ///   与磁盘时间（同步盘 / 机械盘更久）。
+    ///
+    /// 词条**内容**的改动（编辑 / 删除 / 批量标记）仍然照旧落盘；那时写进文件的
+    /// 是当时的顺序，所以「排序后再改一个词条」会把顺序一起带下去，这是词条文件
+    /// 的固有形状，不是这里引入的。
     fn cycle_words_sort(&mut self) {
         self.words_sort = self.words_sort.next();
         let order = self.words_sort;
@@ -3553,7 +3565,9 @@ impl App {
                     .and_then(|dict| dict.words.iter().position(|item| &item.word == word))
             })
             .collect();
-        self.persist_words();
+        // 顺序变了：过滤缓存靠词表版本号失效（`persist_words` 里的那次推进
+        // 随「不落盘」一起去掉了，这里必须自己推进）。
+        self.touch_words();
         self.toast(NoticeLevel::Success, format!("排序：{}", order.label()));
     }
 
