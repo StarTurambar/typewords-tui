@@ -25,7 +25,7 @@ typewords-tui 是上游 [TypeWords](https://github.com/zyronon/TypeWords)（Nuxt
 硬约束：
 
 - 终端最小 60 × 20；宽度 < 100 切窄屏顶栏，>= 120 侧栏 26 列，否则 24 列。
-- Windows 是主要发布平台；CI 在 Ubuntu 与 Windows 上跑测试，macOS 未持续验证。
+- Windows 是主要发布平台；CI 在 Ubuntu、Windows 与 macOS 上跑测试（macOS 只做自动化测试与打包冒烟，没有人工验收）。
 - 运行时不依赖 Node.js / WebView / 网络；词库与文章资源随发布包分发。
 - 发布包中 assets/ 必须与可执行文件同级，或用 --assets 指定。
 
@@ -104,9 +104,9 @@ src/ 按目录分组（只记职责，不记文件数）：
 - tests/：集成测试与 common/mod.rs（Fixture：临时 home + 12 词 toy 词库，默认 --seed 42）。
 - examples/：dump.rs（练习页转纯文本，覆盖 7 个内置流程模式）；shot.rs（任意页面渲染成 JSON 快照）。
 - tools/render-snapshot.py（JSON → PNG，需 Pillow，仅维护者用）。
-- scripts/sync-assets.mjs（同步上游词库 / 文章）、scripts/package.ps1 与 scripts/package.sh（本地打包，分别用于 Windows 与 Linux / macOS）、scripts/changelog.sh（从根目录 `CHANGELOG.md` 取某版本的发布说明，发布 workflow 与本地预览共用）。
+- scripts/sync-assets.mjs（同步上游词库 / 文章）、scripts/package.ps1 与 scripts/package.sh（本地打包，分别用于 Windows 与 Linux / macOS）、scripts/changelog.sh（从根目录 `CHANGELOG.md` 取某版本的发布说明，发布 workflow 与本地预览共用）、scripts/check-unreleased.sh（发版前判定 `[Unreleased]` 是否已清空，区分「小节不存在」与「已清空」，guard 调用）。
 - assets/：list/word.json、list/article.json、dicts/en/word/CET4_T.json（2607 词）、dicts/en/article/NCE_1.json（5 篇）。
-- .github/workflows/ci.yml（fmt / MSRV 1.90 / clippy Ubuntu + Windows / 测试 Ubuntu + Windows + macOS）、release.yml（`v*` tag 触发：先 `guard` 校验 tag、版本与 `CHANGELOG.md` 里该版本的小节、`verify` 跑与 ci.yml 同一套 fmt / MSRV / clippy / 测试，全绿后才打五平台 tar.gz 并发布：Windows x86_64、Linux x86_64 gnu + musl、macOS arm64 与 x86_64；发布说明由 `scripts/changelog.sh` 从 `CHANGELOG.md` 提取）。
+- .github/workflows/ci.yml（fmt / MSRV 1.90（Ubuntu + Windows）/ clippy（Ubuntu + Windows）/ 测试（Ubuntu + Windows + macOS））、release.yml（`v*` tag 或手动 dry-run 触发：先 `guard` 校验 tag、版本与 `CHANGELOG.md` 里该版本的小节、`verify` 跑与 ci.yml 同一套 fmt / MSRV / clippy / 测试，全绿后才打五平台 tar.gz 并发布：Windows x86_64、Linux x86_64 gnu + musl、macOS arm64 与 x86_64；发布说明由 `scripts/changelog.sh` 从 `CHANGELOG.md` 提取）。
 
 ## 5. 进程生命周期
 
