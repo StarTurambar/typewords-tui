@@ -1,0 +1,31 @@
+# 依赖升级提醒：只开 PR，不自动合并。
+#
+# 升级会改 Cargo.lock，而 CI 的 MSRV 1.90 / clippy / 三平台测试都跑 --locked，
+# 所以每个 PR 都必须过一次全量验证（含 fmt）再合；发版仍只走 v* tag
+# （见 docs/development.md 第 8 节）。
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    labels:
+      - dependencies
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    labels:
+      - dependencies

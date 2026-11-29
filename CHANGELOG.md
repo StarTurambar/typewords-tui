@@ -11,6 +11,12 @@
 ### 新增
 
 - **`tw doctor` 报告音频可用性**：此前它只报路径、词库、存档与主题，朗读没声音时无从判断是「设置关掉了」还是「系统里根本没有 TTS 程序」。现在多一段「音频」：系统 TTS 走哪个程序（Windows `powershell` / macOS `say` / Linux `espeak-ng` 或回退的 `spd-say`）或缺什么，以及有道发音的解释器、`curl` 与播放器是否齐全。纯 PATH 探测，不起进程、不联网、不取锁。
+- **依赖升级提醒**：新增 `.github/dependabot.yml`，`cargo` 与 `github-actions` 每周一检查，每个生态同时最多挂 5 个未合并 PR；只开 PR、不自动合并——升级会改 `Cargo.lock`，必须过一次全量验证（fmt / MSRV 1.90 / clippy / 三平台测试），发版仍只走 `v*` tag。许可证兼容性继续人工审，暂不引入 `deny.toml` 门禁。
+
+### 变更
+
+- **依赖清单收紧**：`Cargo.toml` 删掉从未使用的 `thiserror`（领域层没有专属错误类型，跨层仍走 `anyhow`）与 `[dev-dependencies]` 里重复声明的 `unicode-width`；`ratatui` 关闭默认 features，只留实际用到的 `crossterm` / `layout-cache`——`all-widgets`（日历组件）、`macros`（`text!` / `line!` / `span!` 一类）与 `underline-color`（单独设下划线颜色的 API，全仓没有调用）都不再开启。`ratatui-macros` 与 `time` 系列共 6 个 crate 退出构建图；`underline-color` 关掉后，`Cargo.lock` 里 ratatui 的可选终端后端（`termina` / `termwiz` 及其 wezterm 依赖树）也一并被裁掉——本 PR 合计把锁文件从 222 个包 / 2067 行降到 146 个包 / 1329 行，这些包本来就不参与编译，构建图与产物都不变。界面与运行时行为无变化。
+- **许可证标识符改用 SPDX 写法**：`Cargo.toml` 的 `license` 从已废弃的 `GPL-3.0`（SPDX 自许可列表 3.0 起标为 Deprecated）改成合法表达式 `GPL-3.0-only`——历史含义本就是「仅第 3 版」，与 `LICENSE` 全文、无「or later」声明一致，许可意图不变；README、`docs/` 与帮助页的「GPL-3.0」措辞照旧。
 
 ### 修复
 
