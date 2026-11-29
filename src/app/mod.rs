@@ -3954,14 +3954,10 @@ impl App {
             return;
         }
 
-        if self.edit.is_some()
-            || self.confirm.is_some()
-            || self.summary.is_some()
-            || self.mode_picker.is_some()
-            || self.group_picker.is_some()
-            || self.collect_picker.is_some()
-            || self.word_edit.is_some()
-        {
+        // 弹层优先：与遮罩、鼠标穿透、焦点让位读同一份判定
+        // （`ui::hit::modal_open`），不在这里另串一遍 7 个 Option——漏一个
+        // 就会让按键绕过弹层落到下层页面的键位表上。
+        if crate::ui::hit::modal_open(self) {
             if let Some(action) = keymap::overlay_action(self, key) {
                 self.apply_action(action);
             }
