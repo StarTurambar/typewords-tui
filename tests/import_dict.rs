@@ -299,6 +299,23 @@ fn import_dict_accepts_a_word_file_with_a_utf8_bom() {
     assert!(!written.starts_with('\u{feff}'), "写出的词条文件不应带 BOM");
 }
 
+/// PowerShell 5.1 的 `>` 写出带 BOM 的 UTF-16LE：导入入口按 BOM 转码后照常导入。
+#[test]
+fn import_dict_accepts_a_word_file_saved_as_utf16() {
+    let fixture = common::Fixture::new();
+    let source = fixture.root.path().join("utf16-words.json");
+    let words = vec![Word::new("alpha"), Word::new("beta")];
+    let json = serde_json::to_string(&words).unwrap();
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in json.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(&source, bytes).unwrap();
+
+    let resource = import_dict(&fixture.paths(), &source).expect("UTF-16 的词库应能导入");
+    assert_eq!(resource.length, 2);
+}
+
 /// 读不出来的 `dict.json` 要说清是「读不到」，而不是「还没有当前学习词库」：
 /// 后者会把人引向错误的方向（以为数据没了）。
 #[test]
