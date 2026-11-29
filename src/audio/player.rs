@@ -134,7 +134,11 @@ fn spawn_pipeline(path: &Path, url: &str) -> bool {
             // 这里不等待——等待会卡住界面——只顺手收一次已经退出的子进程：
             // 真退了就说明这条链路没跑起来，交给调用方降级。
             match child.try_wait() {
-                Ok(None) => true,
+                Ok(None) => {
+                    // 交给后台：登记后不再持有句柄，Unix 上由 reap 收割。
+                    super::reap::track(child);
+                    true
+                }
                 Ok(Some(status)) => {
                     crate::logging::warn(format!(
                         "有道发音：下载 / 播放进程启动后立即退出（{status}），本次改用系统 TTS"

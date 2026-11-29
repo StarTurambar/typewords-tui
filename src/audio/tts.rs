@@ -135,7 +135,7 @@ fn speak_once_with<S, W>(
         .stderr(Stdio::null());
     // 不 wait：子进程在后台继续，界面立刻恢复响应
     match spawn(command) {
-        Ok(_child) => {}
+        Ok(child) => super::reap::track(child),
         Err(error) => {
             UNAVAILABLE.store(true, Ordering::Relaxed);
             warn(&format!(
