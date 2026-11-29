@@ -4,10 +4,10 @@
 # 发布 workflow（.github/workflows/release.yml）的 guard 作业调用它；本地也可以直接跑：
 #   bash scripts/check-unreleased.sh
 #
-# 为什么单独一个脚本：scripts/changelog.sh 对「小节不存在」与「小节里没有条目」都返回 1，
-# 只看「脚本是否非零」会把「[Unreleased] 标题被删掉」当成「已清空」。这里按退出码分开，
-# 并由 tests/changelog_script.rs 直接跑真实脚本钉住行为——guard 的 YAML 分支改坏了，
-# 光靠 grep workflow 文本是测不出来的。
+# 为什么单独一个脚本：guard 需要把 scripts/changelog.sh 的 1（小节为空）/ 3（小节不存在）
+# 映射成「可以发版」与「拦住发版」，而 YAML 里的分支没法被测试覆盖——光靠 grep workflow
+# 文本，把「缺小节」的分支删掉也照样绿。脚本化之后 tests/changelog_script.rs 直接跑它，
+# 两种输入的判定都被真实执行。
 #
 # 用法：bash scripts/check-unreleased.sh [--file FILE]
 #   --file FILE 变更日志路径，默认是仓库根的 CHANGELOG.md

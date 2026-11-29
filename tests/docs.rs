@@ -977,8 +977,15 @@ fn release_guard_uses_the_check_unreleased_script() {
         .expect("release.yml 应有 guard 作业");
     let text = guard.1.join("\n");
     assert!(
-        text.contains("scripts/check-unreleased.sh"),
-        "guard 应调用 scripts/check-unreleased.sh：判定逻辑放在可执行脚本里才能被测试覆盖"
+        guard
+            .1
+            .iter()
+            .any(|line| line.trim() == "run: bash scripts/check-unreleased.sh"),
+        "guard 应真正执行 scripts/check-unreleased.sh（注释里出现不算）：判定逻辑放在可执行脚本里才能被测试覆盖"
+    );
+    assert!(
+        !text.contains("continue-on-error") && !text.contains("|| true"),
+        "guard 不能把判定失败吞掉（continue-on-error / || true）"
     );
     assert!(
         !text.contains("2>/dev/null"),

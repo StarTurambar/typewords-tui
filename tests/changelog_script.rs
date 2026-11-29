@@ -21,21 +21,36 @@ fn forward_slashes(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// 当前环境能不能跑 bash（Windows 上 Git Bash 可以，受限沙箱里不行）。
+/// 当前环境能不能跑 bash：Windows 上只认 MSYS / MinGW（Git for Windows）。
+///
+/// WSL 的 `C:\Windows\System32\bash.exe` 也能 `exit 0`，但它读不了 `C:/...` 路径，
+/// 用例会在 127 上炸；受限沙箱里 Git Bash 可能连信号管道都建不起来，同样算不可用。
 fn bash_available() -> bool {
-    Command::new("bash")
-        .arg("-c")
-        .arg("exit 0")
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    let output = Command::new("bash").arg("-c").arg("uname -s").output();
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if cfg!(windows) {
+        return name.starts_with("MINGW") || name.starts_with("MSYS");
+    }
+    !name.is_empty()
 }
 
-/// 拿不到 bash 时打印原因并返回 true（跳过用例）。
+/// 拿不到 bash 时跳过用例；但 Linux / macOS 的 CI runner 必然自带 bash，这时直接失败——
+/// 静默跳过会让「绿」看起来像覆盖到了。Windows 的 bash 来自 Git for Windows，PATH 解析
+/// 不确定（System32 下的 WSL bash 可能先被找到），CI 上仍按跳过处理。
 fn skip_without_bash(test_name: &str) -> bool {
     if bash_available() {
         return false;
     }
+    assert!(
+        !(cfg!(unix) && std::env::var_os("CI").is_some()),
+        "{test_name}: CI 上找不到可用的 bash，脚本用例没有真正执行"
+    );
     eprintln!("跳过 {test_name}：当前环境没有可用的 bash（脚本只依赖 bash 与 awk）");
     true
 }
