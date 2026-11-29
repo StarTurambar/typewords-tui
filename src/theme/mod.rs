@@ -227,15 +227,18 @@ impl ThemeRegistry {
 
     /// 解析主题；`auto` 映射到深色。返回 (spec, 是否发生回退)。
     ///
-    /// 主题 id 存的就是小写（内置与用户主题都按小写登记），所以先按原样查
-    /// 一次，命中就不必为每次渲染复制一份小写串；只有手改 `setting.json`
-    /// 写成大写 / 混合大小写时才走那条慢路径。
+    /// 主题 id 存的就是小写（内置与用户主题都按小写登记），所以不带大写字母的
+    /// 写法直接查，不必为每次渲染复制一份小写串；带大写字母的（手改
+    /// `setting.json`）仍走「先转小写再查」的老路径，语义与改动前逐字节一致。
     pub fn resolve(&self, id: &str) -> (&ThemeSpec, bool) {
         let trimmed = id.trim();
-        let hit = self.lookup(trimmed).or_else(|| {
+        // `to_ascii_lowercase` 只动 ASCII，所以拿 ASCII 大写字母当判据就够。
+        let hit = if trimmed.bytes().any(|byte| byte.is_ascii_uppercase()) {
             let lowered = trimmed.to_ascii_lowercase();
             self.lookup(&lowered)
-        });
+        } else {
+            self.lookup(trimmed)
+        };
         match hit {
             Some(spec) => (spec, false),
             None => (

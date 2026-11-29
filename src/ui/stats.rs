@@ -117,10 +117,11 @@ fn body_line_count(app: &App) -> usize {
             .count();
         return rows.max(1);
     }
-    let Some(grid) = calendar_grid(app.stats_month.0, app.stats_month.1) else {
-        return 0;
-    };
-    let weeks = (grid.leading + grid.last_day as usize).div_ceil(7);
+    // 日历段：2 行表头 + 每周 1 行。年月非法时 `calendar_lines` 返回空，
+    // 但正文其余几段照画，不能直接算 0 行。
+    let calendar = calendar_grid(app.stats_month.0, app.stats_month.1)
+        .map(|grid| 2 + (grid.leading + grid.last_day as usize).div_ceil(7))
+        .unwrap_or(0);
     // `day_detail_lines`：标题 1 行 + 每本当天有记录的词典 1 行（最多 6 行）。
     let breakdown = aggregate
         .per_dict
@@ -130,7 +131,7 @@ fn body_line_count(app: &App) -> usize {
         .min(6);
     // `recent_days`：最近 `RECENT_DAYS` 个有记录的日子，一个都没有时一行占位。
     let recent = aggregate.all.len().clamp(1, RECENT_DAYS);
-    2 + weeks + 1 + (1 + breakdown) + 1 + 1 + recent
+    calendar + 1 + (1 + breakdown) + 1 + 1 + recent
 }
 
 /// 日历里选中日期在正文中的行号：月份标题与星期表头各占一行，
