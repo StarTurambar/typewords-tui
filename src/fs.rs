@@ -66,8 +66,8 @@ pub const IMPORT_SIZE_LIMIT: u64 = 512 * 1024 * 1024;
 /// 读取外部 JSON 文本；超过 `limit` 字节直接报错，不整读进内存。
 ///
 /// 先 `metadata` 预检再整读。`metadata` 失败（文件不存在、权限不足）时继续
-/// 交给 `read_to_string` 报真实错误；预检与读取之间文件变大不追（单用户本地
-/// 工具，不值得为这个窗口引入流式读取）。
+/// 交给 `fs::read` 报真实错误；预检与读取之间文件变大不追（单用户本地
+/// 工具，不值得为这个窗口引入流式读取）。编码判定见 [`decode_import_text`]。
 ///
 /// 错误信息只说大小、不带路径：两个导入入口都会用 `with_context` 补上
 /// 「读取 ... 失败」的上下文，这里再拼一次会让同一个路径在错误链里出现两遍。
@@ -84,7 +84,7 @@ pub fn read_text_limited(path: &Path, limit: u64) -> Result<String> {
     // IO 错误原样交给调用方补上下文（两个导入入口分别说「读取词库失败」与
     // 「读取 <path> 失败」）。
     let bytes = fs::read(path)?;
-    decode_import_text(&bytes)
+    decode_import_text(bytes)
 }
 
 /// 把导入文件的字节解成 UTF-8 文本：有 BOM 就按 BOM 转码，没有就只认 UTF-8。
@@ -95,14 +95,14 @@ pub fn read_text_limited(path: &Path, limit: u64) -> Result<String> {
 /// UTF-8」，用户刚导出的备份看起来像坏了。BOM 是明确的编码声明，按它转码
 /// 与存档容忍开头 U+FEFF 是同一口径；没有 BOM 的字节不做编码猜测，仍只
 /// 接受 UTF-8。
-fn decode_import_text(bytes: &[u8]) -> Result<String> {
+fn decode_import_text(bytes: Vec<u8>) -> Result<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         return utf16_text(rest, u16::from_le_bytes);
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         return utf16_text(rest, u16::from_be_bytes);
     }
-    String::from_utf8(bytes.to_vec()).map_err(|err| anyhow!("文件不是有效的 UTF-8 文本: {err}"))
+    String::from_utf8(bytes).map_err(|err| anyhow!("文件不是有效的 UTF-8 文本: {err}"))
 }
 
 /// 把去掉 BOM 的 UTF-16 字节转成字符串：奇数长度或坏代理项都按「可能被截断」报，
@@ -596,6 +596,19 @@ mod tests {
         fs::write(&path, [0xFF, 0xFE, b'{', 0x00, b'"']).unwrap();
 
         let err = read_text_limited(&path, 1024).expect_err("奇数长度应报错");
+        let message = err.to_string();
+        assert!(message.contains("可能被截断"), "{message}");
+    }
+
+    /// 孤立高位代理（`0xD800`）解不成字符：同样按「可能被截断」报，不装成编码错误。
+    #[test]
+    fn read_text_limited_reports_a_lone_surrogate_in_utf16() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        // 只有 BOM 与一个 UTF-16LE 的 `0xD800`：高位代理后面没有低位代理。
+        fs::write(&path, [0xFF, 0xFE, 0x00, 0xD8]).unwrap();
+
+        let err = read_text_limited(&path, 1024).expect_err("孤立代理项应报错");
         let message = err.to_string();
         assert!(message.contains("可能被截断"), "{message}");
     }
