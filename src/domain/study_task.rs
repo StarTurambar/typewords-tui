@@ -411,6 +411,7 @@ mod tests {
         let picked: Vec<&str> = task.review.iter().map(|word| word.word.as_str()).collect();
         assert_eq!(picked, ["w9", "w3", "w7", "w6"]);
     }
+
     fn base_with_words(count: usize, last_learn_index: usize, per_day: usize) -> BaseState {
         let mut base = BaseState::default();
         base.word.book_list.push(Dict {

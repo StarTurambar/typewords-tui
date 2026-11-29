@@ -55,9 +55,9 @@ impl DailyAggregate {
     ///
     /// 统计记录目前只会被**追加**——`flush_stat_to_store`、单词测试与文章结算
     /// 都是 `push`，全仓没有就地改写已有记录的地方。所以「词典数量 + 每本的
-    /// id、记录条数、最后一条的时间戳与时长」足以覆盖当前全部改动路径：追加会
-    /// 改条数，清除所有数据 / 导入备份会整份换掉 `book_list`；最后一条的两个值
-    /// 是给将来的「就地改写」留的兜底。
+    /// id、记录条数、最后一条的全部字段」足以覆盖当前全部改动路径：追加会改条数，
+    /// 清除所有数据 / 导入备份会整份换掉 `book_list`；最后一条的字段是给将来的
+    /// 「就地改写」留的兜底。
     ///
     /// 用数据本身的指纹而不是「改动时手动失效」，是因为失效点散落在 app 与
     /// domain 两层（结算、单词测试、文章结算、清空、导入），漏一处就会让界面
@@ -78,11 +78,17 @@ impl DailyAggregate {
             // 分隔符：不然 "ab"+"c" 与 "a"+"bc" 会撞成同一个键。
             mix(&mut hash, &[0]);
             mix(&mut hash, &(dict.statistics.len() as u64).to_le_bytes());
-            // 最后一条的时间戳与时长也混进来：将来若出现「就地改写最后一条」的
-            // 路径，条数不变也能让缓存失效。
+            // 最后一条的每个字段都混进来：将来若出现「就地改写最后一条」的路径，
+            // 条数不变也能让缓存失效。只兜最后一条是刻意的——O(1) 成本，覆盖
+            // 「追加之后又改一笔」这种最常见的写法；真要逐条改写，就该重新审视
+            // 「统计只追加」这条前提，而不是把指纹做成全量哈希（那等于每帧全扫）。
             if let Some(last) = dict.statistics.last() {
                 mix(&mut hash, &last.start_date.to_le_bytes());
                 mix(&mut hash, &last.spend.to_le_bytes());
+                mix(&mut hash, &(last.total as u64).to_le_bytes());
+                mix(&mut hash, &(last.new_words as u64).to_le_bytes());
+                mix(&mut hash, &(last.review as u64).to_le_bytes());
+                mix(&mut hash, &(last.wrong as u64).to_le_bytes());
             }
         }
         hash

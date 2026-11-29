@@ -487,6 +487,7 @@ fn sorting_words_is_view_only_and_keeps_the_dict_file_untouched() {
         "更不该碰内置词库"
     );
 }
+
 /// 换掉词表（切词典 / 重新载入）之后，排序方式要复位成「原序」。
 ///
 /// 排序不落盘，重新载入拿回的是词条文件里的顺序；页头若还挂着上一次的「倒序」，
@@ -520,5 +521,51 @@ fn reopening_a_dict_resets_the_sort_label_to_normal() {
     assert_eq!(
         words, expected,
         "重载后应按词条文件里的顺序（fixture 是升序）"
+    );
+}
+/// 同一本内置词典原地重开：词表没被换掉，排序标签不该被清。
+///
+/// 内置词典的词条在存档里，`set_study_index` 指回同一个下标时词表原样不动；
+/// 这时若把标签复位成「原序」，页头就反过来开始说谎了。
+#[test]
+fn reopening_the_same_builtin_dict_keeps_the_sort_label() {
+    let fixture = common::Fixture::new();
+    let mut app = typewords_tui::app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    // 词库页第一行是内置词典「收藏」。
+    app.activate_dict(0);
+    assert_eq!(app.screen, typewords_tui::app::Screen::Home);
+
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.screen, typewords_tui::app::Screen::Words);
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.words_sort.label(), "正序");
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, typewords_tui::app::Screen::DictPicker);
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.screen, typewords_tui::app::Screen::Words);
+    assert_eq!(
+        app.words_sort.label(),
+        "正序",
+        "同一本内置词典原地重开，词表没换，排序不该被清"
+    );
+}
+/// 清除所有数据同样会换掉词表（`ensure_study_dict` 重新载入一本），排序要复位。
+#[test]
+fn clearing_all_data_resets_the_sort_label() {
+    let fixture = common::Fixture::new();
+    let mut app = typewords_tui::app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Char('w'));
+    press(&mut app, KeyCode::Char('o'));
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(app.words_sort.label(), "倒序");
+
+    app.clear_all_data();
+    assert_eq!(
+        app.words_sort.label(),
+        "原序",
+        "清除所有数据后词表是重新载入的，排序方式要复位"
     );
 }

@@ -1387,8 +1387,11 @@ impl App {
         if let Err(err) = self.boot.ensure_study_dict() {
             self.fatal = Some(format!("加载词库失败: {err}"));
         }
-        // 整份 BaseState 被换掉了：当前词典的词表（内容 / 顺序 / 词数）都变了。
+        // 整份 BaseState 被换掉了：当前词典的词表（内容 / 顺序 / 词数）都变了，
+        // `ensure_study_dict` 还会按 id 从词条文件重新载入一本词表——排序方式
+        // 跟过滤缓存都要跟着复位（理由见 `reset_words_sort`）。
         self.touch_words();
+        self.reset_words_sort();
         self.dict_cursor = self.dict_entry_of_study().unwrap_or(0);
         self.save_dict_now();
         self.save_settings_now();
@@ -3875,6 +3878,9 @@ impl App {
                     return;
                 }
                 self.save_dict_now();
+                // 这里也换掉了词表，但**不用**复位排序方式：复制词典写进新文件的
+                // 就是当前（可能排过序的）顺序，重新载入后页头与列表仍然一致；
+                // 新建空词典则没有顺序可言。
                 // select_dict 可能校正进度并删掉练习断点。
                 self.refresh_practice_resume();
                 self.refresh_task_preview();
