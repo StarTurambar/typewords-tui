@@ -47,10 +47,6 @@ pub enum Action {
     SelectUp,
     /// 通用选择：列表 / 卡片光标下移（到底回绕）。
     SelectDown,
-    /// 通用选择：切换到左栏（文章页 = 书本列表）。
-    SelectLeftPane,
-    /// 通用选择：切换到右栏（文章页 = 文章列表）。
-    SelectRightPane,
     /// 通用选择：触发当前选中项。
     SelectActivate,
     /// 主页键盘焦点：触发选中的元素；没有选中时沿用「开始练习」。
@@ -84,7 +80,6 @@ pub enum Action {
     // 练习流程
     OpenFlows,
     FlowMove(i32),
-    FlowActivate,
     FlowDuplicate,
     FlowEdit,
     FlowDelete,
@@ -99,7 +94,6 @@ pub enum Action {
     OpenArticles,
     ArticleBookMove(i32),
     ArticleMove(i32),
-    ArticleSelect,
     // 词条管理
     OpenSelectedWords,
     WordsMove(i32),
@@ -111,7 +105,6 @@ pub enum Action {
     /// 携带被操作的下标：鼠标点的是哪一行就要改哪一行，早期实现用
     /// 「光标所在行」执行，点第 3 行却改动了光标行。
     WordsToggleMark(usize),
-    WordsEdit,
     WordsAdd,
     WordsDelete,
     WordsMarkKnow,
@@ -204,8 +197,6 @@ impl App {
             // 把自己的光标接进来，方向键行为因此完全一致。
             Action::SelectUp => self.move_selection(-1),
             Action::SelectDown => self.move_selection(1),
-            Action::SelectLeftPane => self.switch_selection_pane(true),
-            Action::SelectRightPane => self.switch_selection_pane(false),
             Action::SelectActivate => self.activate_selection(),
             Action::DictMove(delta) => self.move_dict_cursor(delta),
             Action::SelectDict(index) => {
@@ -247,7 +238,6 @@ impl App {
             Action::CollectCancel => self.collect_picker = None,
             Action::OpenFlows => self.open_flows(),
             Action::FlowMove(delta) => self.move_flow_edit_cursor(delta),
-            Action::FlowActivate => self.activate_flow(),
             Action::FlowDuplicate => self.duplicate_flow(),
             Action::FlowEdit => self.toggle_flow_edit(),
             Action::FlowDelete => self.delete_flow(),
@@ -260,14 +250,12 @@ impl App {
             Action::OpenArticles => self.open_articles(),
             Action::ArticleBookMove(delta) => self.move_article_book(delta),
             Action::ArticleMove(delta) => self.move_article(delta),
-            Action::ArticleSelect => self.select_article(),
             Action::OpenSelectedWords => self.open_selected_words(),
             Action::WordsMove(delta) => self.move_words_cursor(delta),
             Action::WordsSearchChar(character) => self.words_search_push(character),
             Action::WordsSearchToggle => self.toggle_words_search(),
             Action::WordsSearchBackspace => self.words_search_backspace(),
             Action::WordsToggleMark(index) => self.words_toggle_mark(index),
-            Action::WordsEdit => self.edit_current_word(),
             Action::WordsAdd => self.open_word_edit(None),
             Action::WordsDelete => self.delete_current_word(),
             Action::WordsMarkKnow => self.apply_word_mark(crate::domain::wordbook::MarkKind::Know),

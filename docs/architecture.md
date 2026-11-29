@@ -218,6 +218,7 @@ App 是唯一的状态持有者。输入分两条路径：
 - 所有切屏走 App::set_screen：清空焦点并按页面类型设置默认焦点（主页选中主按钮，其它套外壳页面选中内容区，全屏练习页无焦点）。
 - Back 的语义：先关弹层，再按屏返回；设置页先保存设置，词库 / 统计回主页，帮助页按是否有会话回练习页或主页。
 - 键盘焦点存稳定身份（导航栏 NavId、主页 ContentId、其它页面 Page），不存坐标；导航栏与主页每次按键前按当前布局重新解析，元素消失即清空并提示，不会误触发动作。
+- 鼠标单击列表行 = **只选中（移动光标），不激活**。激活只有两个来源：`Enter`，或「再点已选中行」；后者是词库 / 设置 / 高级 FSRS 三页各自 `targets()` 的显式决定（对已选中行发 `ActivateDict` / `ActivateSetting` / `AdvFsrsActivate`），文章 / 流程 / 词条页的行目标只发 `ArticleMove` / `FlowMove` / `WordsToggleMark`，没有点击激活。`Action` 里不再保留「点击激活」的通用变体，新增列表页不要顺手加一个——那会变成没人调用的死变体。
 
 ### 6.3 一轮练习的数据流
 
@@ -426,7 +427,7 @@ FSRS（fsrs.rs + scheduler.rs）：
 
 | 想做的事 | 改动位置 |
 | --- | --- |
-| 新增非练习按键 / Action | action.rs 加变体并在 apply_action 实现；keymap.rs 映射；需要点击就在对应 targets() 加 Target；需要焦点就在 ui/target.rs 加 ContentId 或 shell::nav_targets 注册；补 tests/app_drive.rs、focus_nav.rs、ui_snapshots.rs |
+| 新增非练习按键 / Action | action.rs 加变体并在 apply_action 实现；keymap.rs 映射；需要点击就在对应 targets() 加 Target（**列表行只发 `*Move` / `*Select`，不要发激活**，见 6.2 的鼠标语义）；需要焦点就在 ui/target.rs 加 ContentId 或 shell::nav_targets 注册；补 tests/app_drive.rs、focus_nav.rs、ui_snapshots.rs |
 | 新增页面 | Screen 加变体；ui::render 与 ui/hit 分支；侧栏页面扩展 ui/shell.rs 的 Nav；页面实现 layout + render + targets；补渲染快照与焦点测试 |
 | 新增设置项 | domain/types.rs 的 SettingState 字段与默认值 -> app/mod.rs 的 SETTING_ROWS、EditTarget、number/bool 读写 -> ui/settings.rs 分区与格式化 -> domain/i18n.rs 文案 -> docs/settings.md -> 测试。普通新增字段走默认值 / extra，无需升版本 |
 | 新增内置流程 / 模式 | types.rs 的 WordPracticeMode（编号与上游一致）-> constants.rs 的 PRACTICE_MODE_NAMES -> flow/mod.rs 的 builtin_flow / get_flow_id_for_mode / BUILTIN_FLOW_MODES -> app/mod.rs 的 practice_modes -> cli.rs 的 parse_mode -> i18n -> tests/flow_parity.rs |
