@@ -27,8 +27,12 @@ jobs:
   # 1.91+。这里固定用 `Cargo.toml` 声明的版本；改 `rust-version` 时同步这个 tag，
   # tests/docs.rs 的 msrv_is_guarded_by_ci 会校验两边一致。
   msrv:
-    name: msrv (1.90)
-    runs-on: ubuntu-latest
+    name: msrv (1.90, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.90

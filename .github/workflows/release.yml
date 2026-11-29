@@ -2,13 +2,18 @@ name: Release
 
 # 发布链路只由 v* tag 触发，但「推 tag」不再等于「发版」：
 #   guard（tag、Cargo.toml 版本与 CHANGELOG.md 的版本小节一致）
-#   → verify（fmt + MSRV 1.90 + clippy + Ubuntu / Windows / macOS 测试，命令与 ci.yml 完全一致）
+#   → verify（fmt / MSRV / clippy / 测试，作业与矩阵都与 ci.yml 一致）
 #   → package（五平台归档 + 冒烟）
 #   → release（校验和聚合 + 发布）
 # verify 任何一项红灯，package 与 release 都不会启动：发布产物的提交本身必须全绿。
+#
+# 手动 workflow_dispatch 是 dry-run：guard / verify / package 照跑（tag 一致性检查跳过，
+# 版本取 Cargo.toml），release 不启动——没有 tag 可发。改这个文件之后先手动跑一次，
+# 别等下次发版才发现 YAML 或打包逻辑写坏了。
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,7 +29,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # dry-run（workflow_dispatch）时没有 tag，这条检查没有意义。
       - name: Check tag matches Cargo.toml
+        if: github.event_name == 'push'
         shell: bash
         run: |
           set -euo pipefail
@@ -39,41 +46,33 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -n 1)
+            echo "dry-run（$GITHUB_REF_NAME）：按 Cargo.toml 的 version $version 校验变更日志"
+          fi
           # 发布说明只有一个来源：CHANGELOG.md 里该版本的小节。没有小节、或小节里没有条目，直接失败。
-          echo "== ${GITHUB_REF_NAME} 的变更日志（来自 CHANGELOG.md）=="
+          echo "== v$version 的变更日志（来自 CHANGELOG.md）=="
           bash scripts/changelog.sh "$version"
-          # 发版提交上 [Unreleased] 必须已经清空。不能只看「脚本是否非零」：changelog.sh 对
-          # 「小节存在但没有条目」返回 1、对「找不到该小节」返回 3，把两者混为一谈时，
-          # [Unreleased] 标题被整个删掉也会被当成「已清空」。这里按退出码分开处理，其余失败
-          # （变更日志缺失、解析失败）一律拦住，stderr 原样留在日志里。
-          set +e
-          bash scripts/changelog.sh unreleased > /tmp/unreleased.md
-          status=$?
-          set -e
-          case "$status" in
-            0)
-              echo "CHANGELOG.md 的 [Unreleased] 下还有未归档条目，发版前应整段移到「## [$version] - 日期」下：" >&2
-              cat /tmp/unreleased.md >&2
-              exit 1
-              ;;
-            1)
-              echo "CHANGELOG.md 的 [Unreleased] 已清空"
-              ;;
-            3)
-              echo "CHANGELOG.md 缺少「## [Unreleased]」小节：发版提交也要保留它，新改动先记在这里" >&2
-              exit 1
-              ;;
-            *)
-              echo "提取 [Unreleased] 小节失败（scripts/changelog.sh 退出码 $status）" >&2
-              exit 1
-              ;;
-          esac
+      # 发版提交上 [Unreleased] 必须已经清空。判定逻辑放在 scripts/check-unreleased.sh：
+      # changelog.sh 对「小节不存在」也返回 1，只看「是否非零」会把标题被删掉当成已清空，
+      # 而 YAML 里的分支没法被测试覆盖——脚本化之后 tests/changelog_script.rs 直接跑它。
+      # dry-run 时 [Unreleased] 本来就有未归档条目（还没到发版提交），跳过这条。
+      - name: Check [Unreleased] is cleared
+        if: github.event_name == 'push'
+        shell: bash
+        run: bash scripts/check-unreleased.sh
 
-  # 与 ci.yml 的 fmt / clippy 同一组命令；改 ci.yml 时这里要跟着改，tests/docs.rs 会校验两边一致。
+  # 与 ci.yml 的 fmt / clippy 同一组命令与矩阵；改 ci.yml 时这里要跟着改，tests/docs.rs 会校验两边一致。
+  # clippy 也要在 Windows 上跑：tag 可以指向任意提交，只在 Ubuntu 上 lint 等于让
+  # `#[cfg(windows)]` 代码在发版前没有任何门禁。
   verify-lint:
-    name: verify (fmt + clippy)
+    name: verify (fmt + clippy, ${{ matrix.os }})
     needs: guard
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -86,9 +85,13 @@ jobs:
   # 与 ci.yml 的 msrv 作业同一组命令：tag 提交也要在声明的 MSRV 上编过，
   # 否则「1.90 可编译」只是发版时的空话。
   verify-msrv:
-    name: verify (msrv 1.90)
+    name: verify (msrv 1.90, ${{ matrix.os }})
     needs: guard
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.90
@@ -169,7 +172,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '解压归档失败' }
           $exe = Get-ChildItem (Join-Path $dir '*/tw.exe') | Select-Object -First 1 -ExpandProperty FullName
           if (-not $exe) { throw '归档里没有 tw.exe' }
-          $version = '${{ github.ref_name }}'.TrimStart('v')
+          # 版本取 Cargo.toml：dry-run（workflow_dispatch）时 ref 是分支名，不能拿它当版本。
+          $manifest = Get-Content 'Cargo.toml' -Raw
+          $version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $version) { throw '无法从 Cargo.toml 读取 version' }
           $out = & $exe --version
           Write-Host "smoke: $out"
           if ($out -notmatch [regex]::Escape($version)) { throw "版本不符：$out（期望 $version）" }
@@ -189,7 +195,9 @@ jobs:
           echo "smoke: $exe"
           file "$exe" || true
           "$exe" --version
-          "$exe" --version | grep -F "${GITHUB_REF_NAME#v}"
+          # 版本取 Cargo.toml：dry-run 时 ref 是分支名，不能拿它当版本。
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          "$exe" --version | grep -F "$version"
           "$exe" doctor --home "$(mktemp -d)" > "$dir/doctor.txt"
           if ! grep -F 'CET-4' "$dir/doctor.txt"; then
             cat "$dir/doctor.txt" >&2
@@ -214,6 +222,8 @@ jobs:
 
   release:
     name: publish
+    # dry-run（workflow_dispatch）没有 tag 可发，只跑到 package 为止。
+    if: github.event_name == 'push'
     needs: package
     runs-on: ubuntu-latest
     permissions:
