@@ -673,7 +673,7 @@ impl App {
             ContentKind::Targets
             | ContentKind::Calendar
             | ContentKind::Scroll
-            | ContentKind::FullScreen => {}
+            | ContentKind::NoPageFocus => {}
         }
     }
 
@@ -703,7 +703,7 @@ impl App {
             ContentKind::Targets
             | ContentKind::Calendar
             | ContentKind::Scroll
-            | ContentKind::FullScreen => {}
+            | ContentKind::NoPageFocus => {}
         }
     }
 
@@ -713,7 +713,7 @@ impl App {
     /// 最顶部 ↑。统计页日历的左边缘（行首没有日期）也停住，正好把跨栏机会
     /// 留给 ←。
     ///
-    /// 分派走 `Screen::content_kind`，五种内容区各自处理，没有「兜底不动」的
+    /// 分派走 `Screen::content_kind`，六种内容区各自处理，没有「兜底不动」的
     /// 分支——新增页面必须先选一个分类，方向键漏接会编译失败。
     pub(crate) fn move_selection_page(&mut self, direction: FocusDir) -> bool {
         match self.screen.content_kind() {
@@ -732,7 +732,7 @@ impl App {
                 }
             }
             // 主页内容区走 `move_content_focus` 的几何分带路径；全屏页不参与。
-            ContentKind::Targets | ContentKind::FullScreen => false,
+            ContentKind::Targets | ContentKind::NoPageFocus => false,
         }
     }
 
@@ -886,7 +886,7 @@ impl App {
             ContentKind::List(_) | ContentKind::TwoPane => self.activate_selection(),
             // 主页内容区由 activate_home_content 执行几何目标上的 Action；
             // 全屏页的 Enter 属于键入 / 答题，不走这条路径。
-            ContentKind::Targets | ContentKind::FullScreen => {}
+            ContentKind::Targets | ContentKind::NoPageFocus => {}
         }
     }
 

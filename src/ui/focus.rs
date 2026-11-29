@@ -49,14 +49,15 @@ pub enum NavOrientation {
     Horizontal,
 }
 
-/// 该页面是否套外壳、共用两栏焦点模型。
+/// 该页面是否参与两栏焦点导航（内容区有页面光标 / 几何目标）。
 ///
-/// 只从 `Screen::content_kind` 派生，不再单独维护一份白名单：练习页、
-/// 文章跟打页与单词测试页是全屏页面（不画侧栏、键位由键位表单独处理），
-/// 分类表把这三个标成 `ContentKind::FullScreen`，其余页面都参与焦点导航。
-/// 新增 `Screen` 变体时分类表会编译失败，这里不需要跟着改。
+/// 只从 `Screen::content_kind` 派生，不再单独维护一份白名单。注意它问的是
+/// 「焦点」，不是「画不画外壳」：练习页与文章跟打页整屏绘制、单词测试页套
+/// 外壳画侧栏，但三者都不参与焦点导航（分类 `ContentKind::NoPageFocus`）；
+/// 外壳与否见 `ui::hit::is_fullscreen`。新增 `Screen` 变体时分类表会编译
+/// 失败，这里不需要跟着改。
 pub fn supports_focus(screen: Screen) -> bool {
-    screen.content_kind() != ContentKind::FullScreen
+    screen.content_kind() != ContentKind::NoPageFocus
 }
 
 /// 当前是否启用键盘焦点导航。

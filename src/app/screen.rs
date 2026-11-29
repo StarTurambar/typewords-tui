@@ -8,17 +8,22 @@
 //!
 //! 现在把分类收成这里的一张穷尽表：`Screen` 加变体时 `content_kind` 编译失败，
 //! 焦点白名单、方向键移动与 Enter 激活三处全部从它派生，不再各维护一份名单。
+//!
+//! 这张表只回答「内容区能做什么」，**不回答「画不画外壳」**：单词测试页走
+//! `shell::render`、会画侧栏，但内容区没有页面光标也不参与焦点导航，分类是
+//! `NoPageFocus`；练习页与文章跟打页则是整屏且无焦点。外壳与否由
+//! `ui::shell` 与 `ui::hit::is_fullscreen` 各自决定，是另一个正交维度。
 
 use super::Screen;
 
 /// 内容区的交互种类。
-///
-/// 决定方向键与 Enter 落到哪套逻辑；两栏焦点模型只给 `FullScreen` 以外的
-/// 页面提供外壳。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentKind {
-    /// 全屏页：不套外壳，不参与两栏焦点导航。
-    FullScreen,
+    /// 内容区没有页面光标，不参与两栏焦点导航（练习页 / 文章跟打 / 单词测试）。
+    ///
+    /// 只表示「焦点导航不管这一页」：其中练习页与文章跟打页整屏绘制，单词测试页
+    /// 套外壳（画侧栏 / 顶栏 / 底栏），外壳与否见 `ui::hit::is_fullscreen`。
+    NoPageFocus,
     /// 内容区是几何目标，方向键按视觉行分带移动（主页）。
     Targets,
     /// 内容区是页面自己的列表光标：↑ / ↓ 移动，Enter 激活。
@@ -59,9 +64,10 @@ impl Screen {
             Screen::Flows => ContentKind::List(ListPage::Flows),
             Screen::Words => ContentKind::List(ListPage::Words),
             Screen::Shortcuts => ContentKind::List(ListPage::Shortcuts),
-            // 全屏页：不套外壳，没有可导航的内容区。
+            // 内容区没有页面光标：练习页 / 文章跟打页整屏、单词测试页套外壳，
+            // 三者都不参与焦点导航。
             Screen::Practice | Screen::WordTest | Screen::ArticlePractice => {
-                ContentKind::FullScreen
+                ContentKind::NoPageFocus
             }
         }
     }
@@ -75,11 +81,11 @@ mod tests {
     /// 真正的强制来自 `content_kind` 的穷尽 match（漏了变体编译不过）。
     const ALL: [(Screen, ContentKind); 13] = [
         (Screen::Home, ContentKind::Targets),
-        (Screen::Practice, ContentKind::FullScreen),
-        (Screen::WordTest, ContentKind::FullScreen),
+        (Screen::Practice, ContentKind::NoPageFocus),
+        (Screen::WordTest, ContentKind::NoPageFocus),
         (Screen::Words, ContentKind::List(ListPage::Words)),
         (Screen::Articles, ContentKind::TwoPane),
-        (Screen::ArticlePractice, ContentKind::FullScreen),
+        (Screen::ArticlePractice, ContentKind::NoPageFocus),
         (Screen::Flows, ContentKind::List(ListPage::Flows)),
         (Screen::DictPicker, ContentKind::List(ListPage::DictPicker)),
         (Screen::Stats, ContentKind::Calendar),
@@ -96,9 +102,13 @@ mod tests {
         }
     }
 
-    /// 焦点白名单必须与分类表同源：唯一 opt-out 的是三个全屏页。
+    /// 「不参与焦点导航」的页面就是这三个：期望值是独立列出来的，不是把
+    /// `supports_focus` 的实现抄一遍——改分类表或改白名单都会红。
+    ///
+    /// 顺带守住另一个维度：单词测试页套外壳（`is_fullscreen` 为 false）但同样
+    /// 无焦点，两个概念不要被后人合并。
     #[test]
-    fn focus_support_follows_content_kind() {
+    fn only_the_three_page_cursorless_pages_opt_out_of_focus() {
         let no_focus: Vec<Screen> = ALL
             .iter()
             .map(|(screen, _)| *screen)
@@ -108,12 +118,9 @@ mod tests {
             no_focus,
             vec![Screen::Practice, Screen::WordTest, Screen::ArticlePractice]
         );
-        for (screen, kind) in ALL {
-            assert_eq!(
-                kind != ContentKind::FullScreen,
-                crate::ui::focus::supports_focus(screen),
-                "{screen:?} 的分类与焦点白名单不一致"
-            );
-        }
+        assert!(
+            !crate::ui::hit::is_fullscreen(Screen::WordTest),
+            "单词测试页走 shell::render、会画侧栏，不是整屏页"
+        );
     }
 }

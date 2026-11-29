@@ -75,7 +75,11 @@ pub fn targets(app: &App, area: Rect) -> Vec<Target> {
 }
 
 /// 该页面是否独占整屏（不画侧栏 / 顶栏 / 底栏）。
-fn is_fullscreen(screen: Screen) -> bool {
+///
+/// 与 `Screen::content_kind` 是正交的两个维度：这里只回答「画不画外壳」，
+/// 焦点导航问的是「内容区有没有页面光标」。单词测试页是现成的反例——套外壳
+/// （不是整屏）但同样不参与焦点导航。
+pub(crate) fn is_fullscreen(screen: Screen) -> bool {
     matches!(screen, Screen::Practice | Screen::ArticlePractice)
 }
 
