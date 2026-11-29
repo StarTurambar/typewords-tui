@@ -22,11 +22,11 @@ path = "src/main.rs"
 [dependencies]
 # 只开实际用到的 features：默认的 all-widgets（日历组件，连带 time 系列）与
 # macros（text!/line!/span! 等，连带 ratatui-macros）全仓都没有使用，关掉可少
-# 编译 6 个 crate。crossterm 会带入 std，layout-cache 与 underline-color 都在用。
+# 编译 6 个 crate；underline-color 只是开放「单独设下划线颜色」的 API，全仓没有
+# 调用。crossterm 会带入 std，layout-cache 是布局缓存。
 ratatui = { version = "0.30.2", default-features = false, features = [
     "crossterm",
     "layout-cache",
-    "underline-color",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

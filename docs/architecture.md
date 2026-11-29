@@ -34,7 +34,7 @@ typewords-tui 是上游 [TypeWords](https://github.com/zyronon/TypeWords)（Nuxt
 | 依赖 | 版本 | 用途 |
 | --- | --- | --- |
 | Rust（edition 2024，MSRV 1.90） | — | 程序与测试语言；release 使用 opt-level = 3、thin LTO、`strip = "debuginfo"`（保留符号表、去掉调试信息） |
-| ratatui | 0.30.2 | 终端布局、组件与渲染；事件层复用其转出的 crossterm。关闭默认 features，只开 `crossterm` / `layout-cache` / `underline-color`（日历组件与 `text!` 一类宏都没用） |
+| ratatui | 0.30.2 | 终端布局、组件与渲染；事件层复用其转出的 crossterm。关闭默认 features，只开 `crossterm` / `layout-cache`（日历组件、`text!` 一类宏、单独设下划线颜色的 API 都没用） |
 | serde / serde_json | 1 | 存档、词库、主题 JSON；未知字段保留 |
 | chrono | 0.4 | 本地自然日、跨天时间片（带 serde） |
 | rand | 0.10 | 可注入种子的随机源与洗牌 |
