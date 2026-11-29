@@ -937,6 +937,38 @@ fn release_notes_come_from_the_changelog() {
     }
 }
 
+/// guard 不能把「changelog.sh 失败」当成「[Unreleased] 已清空」（issue #22 F7）：
+/// 脚本对「小节存在但没有条目」返回 1、对「找不到该小节」返回 3，只看「是否非零」
+/// 会让标题被整个删掉的 CHANGELOG 也能发版；stderr 也不能被丢掉。
+#[test]
+fn release_guard_distinguishes_missing_unreleased_section() {
+    let root = repo_root();
+    let workflow = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+    let jobs = workflow_jobs(&workflow);
+    let guard = jobs
+        .iter()
+        .find(|(name, _)| name == "guard")
+        .expect("release.yml 应有 guard 作业");
+    let text = guard.1.join("\n");
+    assert!(
+        !text.contains("2>/dev/null"),
+        "guard 不能吞掉 scripts/changelog.sh 的 stderr：失败原因要留在日志里"
+    );
+    assert!(
+        text.contains("case \"$status\""),
+        "guard 应按 scripts/changelog.sh 的退出码分支处理，而不是只看「是否非零」"
+    );
+    assert!(
+        text.contains("3)"),
+        "guard 应单独处理「找不到 [Unreleased] 小节」（退出码 3），否则标题被删掉也会被当成已清空"
+    );
+    assert!(
+        !text.contains("if bash scripts/changelog.sh unreleased"),
+        "guard 不应再靠 `if changelog.sh unreleased; then 还有条目` 的写法：脚本失败会被误判成已清空"
+    );
+}
+
 /// 锚点计算的单元测试。
 ///
 /// slugify / heading_slugs 是守卫自己的逻辑：它们错了，锚点校验会安静地放过坏链接。

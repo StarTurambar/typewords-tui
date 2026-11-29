@@ -42,12 +42,32 @@ jobs:
           # 发布说明只有一个来源：CHANGELOG.md 里该版本的小节。没有小节、或小节里没有条目，直接失败。
           echo "== ${GITHUB_REF_NAME} 的变更日志（来自 CHANGELOG.md）=="
           bash scripts/changelog.sh "$version"
-          # 发版提交上 [Unreleased] 必须已经清空：还有未归档条目，说明这些改动没被写进任何版本小节。
-          if bash scripts/changelog.sh unreleased > /tmp/unreleased.md 2>/dev/null; then
-            echo "CHANGELOG.md 的 [Unreleased] 下还有未归档条目，发版前应整段移到「## [$version] - 日期」下：" >&2
-            cat /tmp/unreleased.md >&2
-            exit 1
-          fi
+          # 发版提交上 [Unreleased] 必须已经清空。不能只看「脚本是否非零」：changelog.sh 对
+          # 「小节存在但没有条目」返回 1、对「找不到该小节」返回 3，把两者混为一谈时，
+          # [Unreleased] 标题被整个删掉也会被当成「已清空」。这里按退出码分开处理，其余失败
+          # （变更日志缺失、解析失败）一律拦住，stderr 原样留在日志里。
+          set +e
+          bash scripts/changelog.sh unreleased > /tmp/unreleased.md
+          status=$?
+          set -e
+          case "$status" in
+            0)
+              echo "CHANGELOG.md 的 [Unreleased] 下还有未归档条目，发版前应整段移到「## [$version] - 日期」下：" >&2
+              cat /tmp/unreleased.md >&2
+              exit 1
+              ;;
+            1)
+              echo "CHANGELOG.md 的 [Unreleased] 已清空"
+              ;;
+            3)
+              echo "CHANGELOG.md 缺少「## [Unreleased]」小节：发版提交也要保留它，新改动先记在这里" >&2
+              exit 1
+              ;;
+            *)
+              echo "提取 [Unreleased] 小节失败（scripts/changelog.sh 退出码 $status）" >&2
+              exit 1
+              ;;
+          esac
 
   # 与 ci.yml 的 fmt / clippy 同一组命令；改 ci.yml 时这里要跟着改，tests/docs.rs 会校验两边一致。
   verify-lint:
