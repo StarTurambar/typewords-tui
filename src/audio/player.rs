@@ -21,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 use super::has_program;
 
@@ -85,11 +86,63 @@ fn is_ascii_word(word: &str) -> bool {
         })
 }
 
+/// mp3 的存放目录（临时目录下本程序专用的一级）。
+fn audio_dir() -> PathBuf {
+    std::env::temp_dir().join("typewords-tui-audio")
+}
+
 /// mp3 的存放路径（临时目录）。
+///
+/// 建目录之后顺手清理上一天留下的残留：进程在下载 / 播放途中被杀时，脚本
+/// 末尾的删除语句来不及执行，文件会一直留在临时目录里。
 fn audio_path(word: &str, kind: u8) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("typewords-tui-audio");
+    let dir = audio_dir();
     std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join(format!("{word}.{kind}.mp3")))
+    prune_old(&dir, SystemTime::now(), AUDIO_KEEP);
+    Some(dir.join(audio_file_name(word, kind, std::process::id())))
+}
+
+/// 临时文件名：单词 + 音标类型 + 进程号。
+///
+/// 带 PID 是为了让不同 `--home` 的两个实例互不踩踏：文件名只由单词决定时，
+/// 后启动的实例播完自己的文件后会把前一个实例正在播放的文件删掉。
+fn audio_file_name(word: &str, kind: u8, pid: u32) -> String {
+    format!("{word}.{kind}.{pid}.mp3")
+}
+
+/// 临时音频的保留时长：超过这个年龄的文件是上次异常退出留下的。
+const AUDIO_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 清理目录里过期的 mp3。
+///
+/// 只碰本程序自己创建的 `typewords-tui-audio` 目录里的 `.mp3`；mtime 读不到
+/// 或落在未来（时钟回拨、文件被复制）时一律保留，与 `logging::prune_matching`
+/// 同一套口径。
+fn prune_old(dir: &Path, now: SystemTime, keep: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("mp3") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= keep {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// 脚本依赖但 PATH 里缺失的命令（全都在时为 `None`）。
@@ -244,6 +297,59 @@ mod tests {
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn audio_files_are_unique_per_process() {
+        let name = audio_file_name("hello", 2, 4242);
+        assert_eq!(name, "hello.2.4242.mp3");
+        assert_ne!(
+            audio_file_name("hello", 2, 1),
+            audio_file_name("hello", 2, 2),
+            "两个实例念同一个词时不能共用同一个文件"
+        );
+        assert_ne!(
+            audio_file_name("hello", 1, 7),
+            audio_file_name("hello", 2, 7),
+            "英式 / 美式也要分开"
+        );
+    }
+
+    /// 只清理过期的 `.mp3`，刚写的与别的文件都不动。
+    #[test]
+    fn stale_audio_files_are_pruned_but_fresh_ones_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "typewords-tui-audio-prune-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&dir).expect("应能建临时目录");
+        let stale = dir.join("old.2.mp3");
+        let fresh = dir.join("fresh.2.mp3");
+        let other = dir.join("old.txt");
+        for path in [&stale, &fresh, &other] {
+            std::fs::write(path, b"x").expect("应能写临时文件");
+        }
+        let now = SystemTime::now();
+        let two_days_ago = now - Duration::from_secs(2 * 24 * 60 * 60);
+        set_modified(&stale, two_days_ago);
+        set_modified(&other, two_days_ago);
+
+        prune_old(&dir, now, AUDIO_KEEP);
+
+        assert!(!stale.exists(), "两天前的 mp3 应被清理");
+        assert!(fresh.exists(), "刚写的 mp3 不能删");
+        assert!(other.exists(), "只清理 .mp3，别的文件不碰");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 把文件的修改时间拨到指定时刻（`File::set_modified` 属 std，不引 `filetime`）。
+    fn set_modified(path: &Path, time: SystemTime) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("应能打开临时文件");
+        file.set_modified(time).expect("应能设置修改时间");
     }
 
     #[test]

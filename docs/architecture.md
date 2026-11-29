@@ -394,7 +394,7 @@ FSRS（fsrs.rs + scheduler.rs）：
 
 ### 7.6 audio / backup / bootstrap / cli
 
-- audio：键音与对错提示音走终端 BEL；单词 / 文章朗读走系统 TTS（Windows 常驻 PowerShell + System.Speech；macOS say；Linux espeak-ng，缺了回退 spd-say）；可选有道发音用系统 curl 下载 mp3 后交外部播放器。两条路径共用 `audio::has_program` 做 PATH 预检（只查文件系统、不起进程），缺什么就写一条 `logging::warn` 并放弃本次运行，不重试；系统 TTS 的结论由 `tts::availability` 缓存，`tw doctor` 直接读它。朗读与有道播放的子进程都是即发即忘，Unix 上由 `reap::track` 在下次播放前 `try_wait` 收割（不引入线程），否则退出后会变成僵尸。
+- audio：键音与对错提示音走终端 BEL；单词 / 文章朗读走系统 TTS（Windows 常驻 PowerShell + System.Speech；macOS say；Linux espeak-ng，缺了回退 spd-say）；可选有道发音用系统 curl 下载 mp3 后交外部播放器。两条路径共用 `audio::has_program` 做 PATH 预检（只查文件系统、不起进程），缺什么就写一条 `logging::warn` 并放弃本次运行，不重试；系统 TTS 的结论由 `tts::availability` 缓存，`tw doctor` 直接读它。朗读与有道播放的子进程都是即发即忘，Unix 上由 `reap::track` 在下次播放前 `try_wait` 收割（不引入线程），否则退出后会变成僵尸。有道的临时 mp3 落在 `<临时目录>/typewords-tui-audio/`，文件名含单词、音标类型与 PID（跨实例不共享），播完由脚本删除，1 天前的残留会在下次播放前清理。
 - 有道发音的下载 / 播放脚本从环境变量取路径与 URL（`TYPEWORDS_AUDIO_PATH` / `TYPEWORDS_AUDIO_URL`），**不追加在 `-Command` 之后**：Windows PowerShell 会把那里的参数拼进命令文本再解析一次（`$args` 恒为空，URL 里的 `&` 直接 ParserError），`tts` 的音色参数踩过同一个坑。启动前先查解释器、curl 与播放器是否在 PATH 里，缺任何一个或进程起不来都降级回系统 TTS，并写一行运行日志说明缺的是什么；系统 TTS 的三处运行期失败（会话已退出 / 起不来 / 写不进 stdin）与 PATH 预检同样各写一行 warn，口径与这里一致。
 - backup：import-web 解析 BackupData v5，按版本与结构逐项校验；覆盖前复制 .bak，多文件写入失败时回滚；export-web 生成网页版可导入的 JSON。文章断点按来源分流：TUI 导出的带 tuiPracticeData 可往返，网页版自己的三级游标因缺文章 id 而丢弃。
 - bootstrap：FileStore + Catalog + ThemeRegistry 装配；readonly 标记；notices；ensure_study_dict；normalize_study_progress。
