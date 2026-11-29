@@ -79,6 +79,11 @@ pub struct DictTotals {
 
 /// 每本词典的累计数据（按 `book_list` 顺序，含系统词典）。
 pub fn dict_totals(base: &BaseState, aggregate: &DailyAggregate) -> Vec<(String, DictTotals)> {
+    debug_assert_eq!(
+        base.word.book_list.len(),
+        aggregate.per_dict.len(),
+        "按日聚合必须与 book_list 同序同长（缓存键含词典数量）"
+    );
     base.word
         .book_list
         .iter()
@@ -106,6 +111,11 @@ pub fn day_breakdown(
     aggregate: &DailyAggregate,
     day: NaiveDate,
 ) -> Vec<(String, DayTotals)> {
+    debug_assert_eq!(
+        base.word.book_list.len(),
+        aggregate.per_dict.len(),
+        "按日聚合必须与 book_list 同序同长（缓存键含词典数量）"
+    );
     base.word
         .book_list
         .iter()

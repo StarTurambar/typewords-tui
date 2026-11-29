@@ -392,6 +392,25 @@ mod tests {
         );
     }
 
+    /// 随机复习「先洗下标再克隆」的等价性守卫（issue #24 P3-4）。
+    ///
+    /// 洗牌从「Word 数组」改成「下标数组」时，`shuffle` 只依赖序列长度与随机源
+    /// （Fisher–Yates 只取 `random_range(0..=index)`，不看元素类型），所以同一个
+    /// 种子抽中的词必须逐位一致。这条用例把结果钉死：候选顺序、过滤次序或洗牌
+    /// 方式一变就立刻失败——只断言「抽了几个」是发现不了的。
+    #[test]
+    fn random_review_picks_are_stable_for_a_fixed_seed() {
+        let base = base_with_words(10, 10, 4);
+        let settings = SettingState {
+            auto_add_random_review_when_no_due: true,
+            word_review_ratio: 1,
+            ..SettingState::default()
+        };
+        let mut rng = seeded(7);
+        let task = create_study_task(&base, &settings, &mut rng).task_words;
+        let picked: Vec<&str> = task.review.iter().map(|word| word.word.as_str()).collect();
+        assert_eq!(picked, ["w9", "w3", "w7", "w6"]);
+    }
     fn base_with_words(count: usize, last_learn_index: usize, per_day: usize) -> BaseState {
         let mut base = BaseState::default();
         base.word.book_list.push(Dict {

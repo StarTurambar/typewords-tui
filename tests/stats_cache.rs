@@ -125,6 +125,31 @@ fn daily_aggregate_follows_statistics_changes() {
     assert!(cleared.all.is_empty(), "清除所有数据后聚合必须归零");
     assert_eq!(app.today_spend, 0);
 }
+/// 就地改一条已有统计，聚合也必须跟着变（issue #24 P3-1 的缓存键）。
+///
+/// 缓存键除了「每本词典的统计条数」，还混入了最后一条的时间戳与时长——
+/// 条数不变、内容变了的路径（将来真出现「改一条已有记录」时）不能让界面
+/// 停在旧数字上。
+#[test]
+fn daily_aggregate_notices_an_in_place_edit_of_the_last_record() {
+    let fixture = common::Fixture::new();
+    let mut app = boot(&fixture);
+    push_statistics(&mut app, 3);
+    let total = |app: &App| {
+        app.daily_aggregate()
+            .all
+            .values()
+            .map(|day| day.spend)
+            .sum::<i64>()
+    };
+    assert_eq!(total(&app), 180_000);
+
+    let dict = app.boot.base.study_dict_mut().expect("当前词典");
+    let last = dict.statistics.last_mut().expect("有统计记录");
+    last.spend = 1_000;
+    assert_eq!(total(&app), 121_000, "就地改写最后一条后，聚合必须重算");
+}
+
 /// 统计页正文的「便宜行数」必须与真的拼出来的行数一致（issue #24 P3-7）。
 ///
 /// `body_scroll_state` 里有一条 `debug_assert_eq!` 校验这两份实现；这里在有真实
