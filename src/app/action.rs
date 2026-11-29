@@ -983,6 +983,7 @@ impl App {
             return;
         };
         let name = entry.name.clone();
+        let previous = self.boot.base.study_dict().map(|dict| dict.id.clone());
         let switched = match entry.kind {
             crate::app::DictEntryKind::System => {
                 self.boot.base.set_study_index(entry.index);
@@ -996,6 +997,13 @@ impl App {
                 // 切词典可能就地换掉当前词典的词表（同一个 id 从词条文件
                 // 重新装载），词条页的过滤缓存要跟着失效。
                 self.touch_words();
+                // 词表被换掉了（资源词库重新载入，或切到了另一本词典）：
+                // 上一次的排序方式对不上眼前的顺序，复位成「原序」。
+                if entry.kind == crate::app::DictEntryKind::Resource
+                    || self.boot.base.study_dict().map(|dict| dict.id.clone()) != previous
+                {
+                    self.reset_words_sort();
+                }
                 self.save_dict_now();
                 // 切换资源词库会经 `normalize_study_progress` 校正进度，
                 // 必要时删掉练习断点；不让「上次任务」的缓存结论过期。

@@ -1462,7 +1462,10 @@ impl App {
         self.stats_cache.borrow().aggregate()
     }
 
-    /// 按日聚合重算过几次（回归测试用来断言「一帧最多算一次」）。
+    /// 按日聚合被真正重算的次数（回归测试用：一帧最多一次）。
+    ///
+    /// 只给 `tests/stats_cache.rs` 数调用次数用，不是给业务调用的接口。
+    #[doc(hidden)]
     pub fn stats_computations(&self) -> u64 {
         self.stats_cache.borrow().computations()
     }
@@ -3341,10 +3344,12 @@ impl App {
         let Some(entry) = self.dict_entry_at(self.dict_cursor) else {
             return;
         };
-        match entry.kind {
+        let previous = self.boot.base.study_dict().map(|dict| dict.id.clone());
+        let replaced = match entry.kind {
             DictEntryKind::System => {
                 self.boot.base.set_study_index(entry.index);
                 self.save_dict_now();
+                self.boot.base.study_dict().map(|dict| dict.id.clone()) != previous
             }
             DictEntryKind::Resource => {
                 if let Err(err) = self.boot.select_dict(&entry.id) {
@@ -3354,7 +3359,13 @@ impl App {
                 self.save_dict_now();
                 // select_dict 可能校正进度并删掉练习断点。
                 self.refresh_practice_resume();
+                // 资源词库每次都按 id 从词条文件重新读词表，id 不变也换了一份。
+                true
             }
+        };
+        // 换了词表就复位排序方式（理由见 `App::reset_words_sort`）。
+        if replaced {
+            self.reset_words_sort();
         }
         // 换词典不一定换 id（同一个 id 从词条文件重新装载），缓存要跟着失效。
         self.touch_words();
@@ -3410,6 +3421,16 @@ impl App {
     #[doc(hidden)]
     pub fn words_filter_computations(&self) -> u64 {
         self.words_cache.borrow().computations()
+    }
+
+    /// 当前词典的词表被整份换掉（从词条文件重新载入 / 切到另一本词典）时，
+    /// 排序方式回到「原序」。
+    ///
+    /// 排序只是本次运行里的视图顺序，页头会显示它（`SortOrder::label`）。换了
+    /// 词表之后实际顺序已经不是排过的那个，标签必须跟着复位，否则页头在说谎：
+    /// 排序不落盘（见 `cycle_words_sort`），切走再切回拿到的是词条文件里的顺序。
+    fn reset_words_sort(&mut self) {
+        self.words_sort = crate::domain::wordbook::SortOrder::Normal;
     }
 
     /// 词表变了：让过滤缓存失效。
