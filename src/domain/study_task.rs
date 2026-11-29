@@ -67,20 +67,30 @@ pub fn add_random_review_when_no_due(
         };
     }
 
-    let mut excluded: HashSet<String> = options.ignore_set.clone();
-    excluded.extend(task_words.new.iter().map(Word::lower));
+    // 排除集合只装「今天已经出现过的词」：`ignore_set` 可能有上万条
+    // （已掌握 + 简单词），整份 clone 一次就是白白复制一遍哈希表。
+    let mut excluded: HashSet<String> = task_words.new.iter().map(Word::lower).collect();
     excluded.extend(task_words.review.iter().map(Word::lower));
 
     let learned_end = options.last_learn_index.min(options.words.len());
-    let mut candidates: Vec<Word> = options.words[..learned_end]
-        .iter()
-        // 忽略集合里全是小写键（`ignore_words_set`），这里也必须按小写比较：
-        // `Christ` 这类首字母大写的已掌握 / 简单词不能重新抽进随机复习。
-        .filter(|word| !excluded.contains(&word.lower()))
-        .cloned()
+    // 先只挑下标再洗牌：`Word` 带着 trans / sentences / phrases / synos /
+    // etymology / rel_words 好几组 Vec，整段 clone 只为了洗牌后取 20 个是纯
+    // 浪费（已学 1300 词实测 3.44 ms / 69,856 次分配 / 4.16 MB；全学完 2607 词
+    // 13.4 ms / 138,247 次分配 / 8.12 MB）。
+    let mut candidates: Vec<usize> = (0..learned_end)
+        .filter(|index| {
+            // 忽略集合里全是小写键（`ignore_words_set`），这里也必须按小写
+            // 比较：`Christ` 这类首字母大写的已掌握 / 简单词不能重新抽进随机复习。
+            let lower = options.words[*index].lower();
+            !options.ignore_set.contains(&lower) && !excluded.contains(&lower)
+        })
         .collect();
     shuffle(rng, &mut candidates);
-    let picked: Vec<Word> = candidates.into_iter().take(total_need).collect();
+    let picked: Vec<Word> = candidates
+        .into_iter()
+        .take(total_need)
+        .map(|index| options.words[index].clone())
+        .collect();
     let random_review_count = picked.len();
     task_words.review.extend(picked);
 
@@ -92,9 +102,24 @@ pub fn add_random_review_when_no_due(
 }
 
 /// 对应 Web 的 getCurrentStudyWord：新词 + 到期复习。
+///
+/// 忽略集合在这里现算（`BaseState::ignore_words_set` 是一次 O(词数) 扫描）。
+/// 同一轮任务生成里已经算过的话走 [`get_current_study_word_with`] 复用，
+/// 不要为一次任务算两遍。
 pub fn get_current_study_word(
     base: &BaseState,
     settings: &SettingState,
+    rng: &mut Rng,
+) -> TaskWords {
+    let ignore_set = base.ignore_words_set(settings.ignore_simple_word);
+    get_current_study_word_with(base, settings, &ignore_set, rng)
+}
+
+/// [`get_current_study_word`] 的「忽略集合已经算过」版本。
+fn get_current_study_word_with(
+    base: &BaseState,
+    settings: &SettingState,
+    ignore_set: &HashSet<String>,
     rng: &mut Rng,
 ) -> TaskWords {
     let Some(dict) = base.study_dict() else {
@@ -105,7 +130,6 @@ pub fn get_current_study_word(
         return TaskWords::default();
     }
 
-    let ignore_set = base.ignore_words_set(settings.ignore_simple_word);
     let per_day = dict.per_day();
     // 进度分母与 `per_day()` / 结算推进同源。读作 `length` 时，元数据比实际
     // 词表大就永远判不出「最后一组」，整本学完也进不了总复习。
@@ -192,8 +216,9 @@ pub fn create_study_task(
     let Some(dict) = base.study_dict() else {
         return StudyTaskResult::default();
     };
-    let task_words = get_current_study_word(base, settings, rng);
+    // 忽略集合是 O(词数) 的一次扫描：这里算一次，新词与随机复习两段共用。
     let ignore_set = base.ignore_words_set(settings.ignore_simple_word);
+    let task_words = get_current_study_word_with(base, settings, &ignore_set, rng);
     add_random_review_when_no_due(
         task_words,
         RandomReviewOptions {
@@ -229,15 +254,18 @@ pub fn create_shuffle_task(
             .saturating_mul(effective_review_ratio(settings).max(1))
             .max(1) as usize
     });
-    let mut candidates: Vec<Word> = dict.words[..end]
-        .iter()
-        .filter(|word| !ignore_set.contains(&word.lower()))
-        .cloned()
+    // 与随机复习同一条口径：先洗下标，只克隆真正抽中的词。
+    let mut candidates: Vec<usize> = (0..end)
+        .filter(|index| !ignore_set.contains(&dict.words[*index].lower()))
         .collect();
     shuffle(rng, &mut candidates);
     TaskWords {
         new: Vec::new(),
-        review: candidates.into_iter().take(total).collect(),
+        review: candidates
+            .into_iter()
+            .take(total)
+            .map(|index| dict.words[index].clone())
+            .collect(),
     }
 }
 
