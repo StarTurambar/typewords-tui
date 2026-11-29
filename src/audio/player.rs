@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+use super::has_program;
+
 /// 有道发音接口。
 const PRONUNCIATION_API: &str = "https://dict.youdao.com/dictvoice?audio=";
 
@@ -122,43 +124,6 @@ fn probe_missing_tool() -> Option<String> {
         return Some(PLAYERS.join(" / "));
     }
     None
-}
-
-/// 程序是否在 PATH 里且能执行（只查文件系统，不起进程）。
-fn has_program(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    let candidates: Vec<String> = if cfg!(target_os = "windows") {
-        vec![
-            program.to_string(),
-            format!("{program}.exe"),
-            format!("{program}.cmd"),
-            format!("{program}.bat"),
-        ]
-    } else {
-        vec![program.to_string()]
-    };
-    std::env::split_paths(&path)
-        .any(|dir| candidates.iter().any(|name| is_runnable(&dir.join(name))))
-}
-
-/// PATH 项是否是可执行文件。
-///
-/// Unix 上只检查 `is_file()` 会把没有执行位的同名文件当成可用工具：脚本里的
-/// `command -v` 判定失败，一行都没跑，调用方却以为已交给后台、不再降级。
-fn is_runnable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 /// 后台跑「下载 → 播放 → 删除」这条链，界面不等它。
@@ -284,11 +249,6 @@ mod tests {
         assert!(!is_ascii_word(""));
         assert!(!is_ascii_word("你好"));
         assert!(!is_ascii_word("a b"));
-    }
-
-    #[test]
-    fn a_missing_program_is_reported_as_missing() {
-        assert!(!has_program("definitely-not-a-real-program-xyz"));
     }
 
     #[test]

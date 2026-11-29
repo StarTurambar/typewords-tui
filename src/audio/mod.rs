@@ -22,6 +22,7 @@ pub mod player;
 pub mod tts;
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::domain::types::SettingState;
@@ -143,6 +144,46 @@ pub fn speak_sentence(settings: &SettingState, sentence: &str) {
     );
 }
 
+/// 程序是否在 PATH 里且能执行（只查文件系统，不起进程）。
+///
+/// 系统 TTS 与有道播放共用这一处探测：能不能跑必须在启动子进程**之前**判定，
+/// 否则「进程起来了但一行没跑」既不出声、也没有可降级的余地。
+pub(crate) fn has_program(program: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let candidates: Vec<String> = if cfg!(target_os = "windows") {
+        vec![
+            program.to_string(),
+            format!("{program}.exe"),
+            format!("{program}.cmd"),
+            format!("{program}.bat"),
+        ]
+    } else {
+        vec![program.to_string()]
+    };
+    std::env::split_paths(&path)
+        .any(|dir| candidates.iter().any(|name| is_runnable(&dir.join(name))))
+}
+
+/// PATH 项是否是可执行文件。
+///
+/// Unix 上只检查 `is_file()` 会把没有执行位的同名文件当成可用工具：脚本里的
+/// `command -v` 判定失败，一行都没跑，调用方却以为已交给后台、不再降级。
+fn is_runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
 /// Windows 子进程不创建可见的控制台窗口。
 ///
 /// 不用 `-WindowStyle Hidden`：那正是安全软件「隐藏执行 PowerShell」规则最
@@ -172,6 +213,11 @@ mod tests {
         mute_speech();
         let _ = take_recorded_speech();
         record_speech();
+    }
+
+    #[test]
+    fn a_missing_program_is_reported_as_missing() {
+        assert!(!has_program("definitely-not-a-real-program-xyz"));
     }
 
     #[test]
