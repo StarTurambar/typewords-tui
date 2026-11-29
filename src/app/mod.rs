@@ -23,7 +23,7 @@ use crate::domain::flow::navigator::{Notice, NoticeLevel};
 use crate::domain::rng::{self, Rng, shuffle};
 use crate::domain::session::{PracticeSession, cache_from_compact, cache_to_compact};
 use crate::domain::shortcut::{ShortcutAction, ShortcutMap};
-use crate::domain::statistics::DayTotals;
+use crate::domain::statistics::{DailyAggregate, DayTotals};
 use crate::domain::study_task::{create_shuffle_task, create_study_task, effective_review_ratio};
 use crate::domain::timer;
 use crate::domain::types::{
@@ -42,12 +42,14 @@ pub mod focus;
 pub mod keymap;
 pub mod mouse;
 pub mod screen;
+pub mod stats_cache;
 pub mod words_cache;
 
 pub use action::Action;
 pub use dicts::{DictEntry, DictEntryKind};
 pub use focus::FocusDir;
 pub use screen::{ContentKind, ListPage};
+pub use stats_cache::StatsCache;
 pub use words_cache::WordsFilterCache;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -773,6 +775,11 @@ pub struct App {
     /// 渲染路径只有 `&App`（`ui` 只读、不改状态），而缓存是纯派生数据，
     /// 不参与任何语义判定。
     words_cache: RefCell<WordsFilterCache>,
+    /// 按日聚合的缓存（见 [`StatsCache`]）。
+    ///
+    /// 与 `words_cache` 同一套做法：主页 / 统计页一帧要问好几次聚合，而渲染
+    /// 路径只有 `&App`；缓存是纯派生数据，不参与任何语义判定。
+    stats_cache: RefCell<StatsCache>,
     /// 当前词典词表的版本号：词条增删改、排序、换词典时推进。
     ///
     /// 词数不变但内容变了的改动（排序、改词条）只能靠它让缓存失效，
@@ -1002,6 +1009,7 @@ impl App {
             words_marked: Vec::new(),
             words_sort: crate::domain::wordbook::SortOrder::Normal,
             words_cache: RefCell::new(WordsFilterCache::default()),
+            stats_cache: RefCell::new(StatsCache::default()),
             words_rev: 0,
             word_edit: None,
             article_books: Vec::new(),
@@ -1379,8 +1387,11 @@ impl App {
         if let Err(err) = self.boot.ensure_study_dict() {
             self.fatal = Some(format!("加载词库失败: {err}"));
         }
-        // 整份 BaseState 被换掉了：当前词典的词表（内容 / 顺序 / 词数）都变了。
+        // 整份 BaseState 被换掉了：当前词典的词表（内容 / 顺序 / 词数）都变了，
+        // `ensure_study_dict` 还会按 id 从词条文件重新载入一本词表——排序方式
+        // 跟过滤缓存都要跟着复位（理由见 `reset_words_sort`）。
         self.touch_words();
+        self.reset_words_sort();
         self.dict_cursor = self.dict_entry_of_study().unwrap_or(0);
         self.save_dict_now();
         self.save_settings_now();
@@ -1436,10 +1447,38 @@ impl App {
         self.article_unreadable.is_none() && self.store.practice_article_exists()
     }
 
+    /// 按日聚合（跨词典一份 + 每本词典各一份），按数据指纹缓存。
+    ///
+    /// 主页与统计页一帧里会问好几次（累计、本周七天、有记录的日子、最近 14 天、
+    /// 每本词典累计、选中日明细），每次都要把全部统计记录遍历一遍；这里按
+    /// [`DailyAggregate::fingerprint`] 缓存，键不变就复用。
+    pub fn daily_aggregate(&self) -> Rc<DailyAggregate> {
+        let key = DailyAggregate::fingerprint(&self.boot.base);
+        {
+            let cache = self.stats_cache.borrow();
+            if cache.is_valid(key) {
+                return cache.aggregate();
+            }
+        }
+        let aggregate = DailyAggregate::build(&self.boot.base);
+        self.stats_cache.borrow_mut().store(key, aggregate);
+        self.stats_cache.borrow().aggregate()
+    }
+
+    /// 按日聚合被真正重算的次数（回归测试用：一帧最多一次）。
+    ///
+    /// 只给 `tests/stats_cache.rs` 数调用次数用，不是给业务调用的接口。
+    #[doc(hidden)]
+    pub fn stats_computations(&self) -> u64 {
+        self.stats_cache.borrow().computations()
+    }
+
     pub fn refresh_stats(&mut self) {
         let today = chrono::Local::now().date_naive();
         // 复用按日聚合：跨天会话的计数只归开始日，避免重复累计。
-        let totals = crate::domain::statistics::daily_totals(&self.boot.base)
+        let totals = self
+            .daily_aggregate()
+            .all
             .get(&today)
             .copied()
             .unwrap_or_default();
@@ -3308,10 +3347,12 @@ impl App {
         let Some(entry) = self.dict_entry_at(self.dict_cursor) else {
             return;
         };
-        match entry.kind {
+        let previous = self.boot.base.study_dict().map(|dict| dict.id.clone());
+        let replaced = match entry.kind {
             DictEntryKind::System => {
                 self.boot.base.set_study_index(entry.index);
                 self.save_dict_now();
+                self.boot.base.study_dict().map(|dict| dict.id.clone()) != previous
             }
             DictEntryKind::Resource => {
                 if let Err(err) = self.boot.select_dict(&entry.id) {
@@ -3321,7 +3362,13 @@ impl App {
                 self.save_dict_now();
                 // select_dict 可能校正进度并删掉练习断点。
                 self.refresh_practice_resume();
+                // 资源词库每次都按 id 从词条文件重新读词表，id 不变也换了一份。
+                true
             }
+        };
+        // 换了词表就复位排序方式（理由见 `App::reset_words_sort`）。
+        if replaced {
+            self.reset_words_sort();
         }
         // 换词典不一定换 id（同一个 id 从词条文件重新装载），缓存要跟着失效。
         self.touch_words();
@@ -3377,6 +3424,16 @@ impl App {
     #[doc(hidden)]
     pub fn words_filter_computations(&self) -> u64 {
         self.words_cache.borrow().computations()
+    }
+
+    /// 当前词典的词表被整份换掉（从词条文件重新载入 / 切到另一本词典）时，
+    /// 排序方式回到「原序」。
+    ///
+    /// 排序只是本次运行里的视图顺序，页头会显示它（`SortOrder::label`）。换了
+    /// 词表之后实际顺序已经不是排过的那个，标签必须跟着复位，否则页头在说谎：
+    /// 排序不落盘（见 `cycle_words_sort`），切走再切回拿到的是词条文件里的顺序。
+    fn reset_words_sort(&mut self) {
+        self.words_sort = crate::domain::wordbook::SortOrder::Normal;
     }
 
     /// 词表变了：让过滤缓存失效。
@@ -3494,6 +3551,18 @@ impl App {
     }
 
     /// 切换词条排序方式。
+    ///
+    /// 排序是**视图操作**，只改本次运行里的词条顺序，不写盘：
+    ///
+    /// - `words_sort` 本来就不是存档字段（重启恒为「原序」），早先把顺序写进
+    ///   词条文件，重启后页头说「原序」、实际却是字母序，两边本来就不一致；
+    /// - 早先每按一次 `o` 都要 `to_string_pretty` 整本词库 + 原子写 + 再存一次
+    ///   `dict.json`：2607 词实测 51 ms、2 万词 126 ms 的界面冻结，还没算 fsync
+    ///   与磁盘时间（同步盘 / 机械盘更久）。
+    ///
+    /// 词条**内容**的改动（编辑 / 删除 / 批量标记）仍然照旧落盘；那时写进文件的
+    /// 是当时的顺序，所以「排序后再改一个词条」会把顺序一起带下去，这是词条文件
+    /// 的固有形状，不是这里引入的。
     fn cycle_words_sort(&mut self) {
         self.words_sort = self.words_sort.next();
         let order = self.words_sort;
@@ -3520,7 +3589,9 @@ impl App {
                     .and_then(|dict| dict.words.iter().position(|item| &item.word == word))
             })
             .collect();
-        self.persist_words();
+        // 顺序变了：过滤缓存靠词表版本号失效（`persist_words` 里的那次推进
+        // 随「不落盘」一起去掉了，这里必须自己推进）。
+        self.touch_words();
         self.toast(NoticeLevel::Success, format!("排序：{}", order.label()));
     }
 
@@ -3807,6 +3878,9 @@ impl App {
                     return;
                 }
                 self.save_dict_now();
+                // 这里也换掉了词表，但**不用**复位排序方式：复制词典写进新文件的
+                // 就是当前（可能排过序的）顺序，重新载入后页头与列表仍然一致；
+                // 新建空词典则没有顺序可言。
                 // select_dict 可能校正进度并删掉练习断点。
                 self.refresh_practice_resume();
                 self.refresh_task_preview();

@@ -1,5 +1,7 @@
 //! 通用小部件与文本工具：所有自定义行宽计算都走 unicode-width。
 
+use std::borrow::Cow;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -14,20 +16,37 @@ pub fn display_width(text: &str) -> usize {
 }
 
 /// 按显示宽度截断并加 …（CJK 不会被截成半个）。
+///
+/// 返回 `String` 是调用方的硬要求：结果最终都进 `Span::styled`，而它要的是
+/// `Cow<'static, str>`，借一个 `&str` 出去活不过函数（全仓 60 处调用几乎都是
+/// 这一种用法）。所以这里只省**多余**的那次复制：没有换行时不再先 `replace`
+/// 出一份中间串再从中截断——放得下就直接复制一次，要截断就从原串边量边截。
+/// 有换行（少数几处多行文案）才付那次展开。
 pub fn fit_text(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
-    let text = text.replace('\n', " ");
-    if display_width(&text) <= max_width {
-        return text;
+    // 没有换行是绝对多数（换行只有少数几处多行文案）：不复制，直接在原串上
+    // 量宽度、截断。
+    let flattened: Cow<'_, str> = if text.contains('\n') {
+        Cow::Owned(text.replace('\n', " "))
+    } else {
+        Cow::Borrowed(text)
+    };
+    if display_width(&flattened) <= max_width {
+        return flattened.into_owned();
     }
     if max_width == 1 {
         return "…".to_string();
     }
+    truncate_with_ellipsis(flattened.chars(), max_width)
+}
+
+/// 按显示宽度截出能放下的前缀并补 `…`（调用方保证 `max_width >= 2`）。
+fn truncate_with_ellipsis(chars: impl Iterator<Item = char>, max_width: usize) -> String {
     let mut result = String::new();
     let mut used = 0usize;
-    for character in text.chars() {
+    for character in chars {
         let width = UnicodeWidthChar::width(character).unwrap_or(0);
         if used + width + 1 > max_width {
             break;
@@ -375,6 +394,20 @@ mod tests {
         assert_eq!(display_width(&fit_text("测试词库", 5)), 5);
         assert_eq!(fit_text("中文", 4), "中文");
         assert_eq!(fit_text("anything", 0), "");
+    }
+
+    /// 换行展平成空格、宽度刚好放得下时不能截断，`max_width == 1` 仍返回「…」。
+    ///
+    /// 这三条是「无换行走借用快路径」那次改动的等价性守卫：快路径把宽度判断
+    /// 与截断都挪到了原串上，容易把「先判放得下、再判宽度 1」的顺序弄反。
+    #[test]
+    fn fit_text_flattens_newlines_and_keeps_the_width_one_edge_case() {
+        assert_eq!(fit_text("a\nb", 3), "a b", "换行应展平成空格");
+        assert_eq!(fit_text("a\nb", 2), "a…");
+        assert_eq!(fit_text("a", 1), "a", "放得下就原样返回，不该变省略号");
+        assert_eq!(fit_text("ab", 1), "…");
+        assert_eq!(fit_text("中文", 1), "…", "CJK 占 2 列，1 列只放得下省略号");
+        assert_eq!(display_width(&fit_text("中文词库", 4)), 3, "截断后补 …");
     }
 
     #[test]

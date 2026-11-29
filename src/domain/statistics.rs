@@ -16,34 +16,102 @@ pub struct DayTotals {
     pub wrong: usize,
 }
 
-/// 按本地自然日聚合所有词典的 statistics。
-pub fn daily_totals(base: &BaseState) -> BTreeMap<NaiveDate, DayTotals> {
-    let mut map: BTreeMap<NaiveDate, DayTotals> = BTreeMap::new();
-    for dict in &base.word.book_list {
-        for item in &dict.statistics {
-            let Some(day) = local_date(item.start_date) else {
-                continue;
-            };
-            let entry = map.entry(day).or_default();
-            entry.spend += item.spend;
-            // 跨天会话的每条记录都重复携带整场会话的计数（与 Web 存档一致）。
-            // 计数只归到开始日（single / start / 无角色的旧记录），中间日与结束日只计时长，
-            // 否则累计统计会把同一场会话的新词/复习/错词重复累加多次。
-            if !matches!(item.session_role.as_deref(), Some("middle") | Some("end")) {
-                entry.total += item.total;
-                entry.new_words += item.new_words;
-                entry.review += item.review;
-                entry.wrong += item.wrong;
+/// 按本地自然日聚合的结果：跨词典合并一份，每本词典再各留一份。
+///
+/// 主页与统计页一帧里会问好几次「按日聚合」——跨词典累计、本周七天、有记录
+/// 的日子、最近 14 天、每本词典累计、选中日明细——每次都要把全部 statistics
+/// 记录遍历一遍做本地时区换算 + BTreeMap 插入。单次实测 0.456 ms（1500 条）
+/// / 2.06 ms（5000 条），统计页一帧合计 8.5 ms（约半帧预算）。`App` 按
+/// [`DailyAggregate::fingerprint`] 把它缓存起来，一帧最多算一次。
+#[derive(Clone, Debug, Default)]
+pub struct DailyAggregate {
+    /// 跨词典合并：所有词典的统计按自然日相加。
+    pub all: BTreeMap<NaiveDate, DayTotals>,
+    /// 每本词典自己的一份，下标与 `base.word.book_list` 同序。
+    pub per_dict: Vec<BTreeMap<NaiveDate, DayTotals>>,
+}
+
+impl DailyAggregate {
+    /// 遍历全部统计记录算一次聚合。
+    pub fn build(base: &BaseState) -> Self {
+        let mut all: BTreeMap<NaiveDate, DayTotals> = BTreeMap::new();
+        let mut per_dict = Vec::with_capacity(base.word.book_list.len());
+        for dict in &base.word.book_list {
+            let days = daily_totals_for_dict(dict);
+            for (day, totals) in &days {
+                let entry = all.entry(*day).or_default();
+                entry.spend += totals.spend;
+                entry.total += totals.total;
+                entry.new_words += totals.new_words;
+                entry.review += totals.review;
+                entry.wrong += totals.wrong;
+            }
+            per_dict.push(days);
+        }
+        Self { all, per_dict }
+    }
+
+    /// 缓存键：它变了，聚合结果就可能变。
+    ///
+    /// 统计记录目前只会被**追加**——`flush_stat_to_store`、单词测试与文章结算
+    /// 都是 `push`，全仓没有就地改写已有记录的地方。所以「词典数量 + 每本的
+    /// id、记录条数、最后一条的全部字段」足以覆盖当前全部改动路径：追加会改条数，
+    /// 清除所有数据 / 导入备份会整份换掉 `book_list`；最后一条的字段是给将来的
+    /// 「就地改写」留的兜底。
+    ///
+    /// 用数据本身的指纹而不是「改动时手动失效」，是因为失效点散落在 app 与
+    /// domain 两层（结算、单词测试、文章结算、清空、导入），漏一处就会让界面
+    /// 停在旧数字上，而这类漏项没有任何编译期或测试期信号。
+    pub fn fingerprint(base: &BaseState) -> u64 {
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        fn mix(hash: &mut u64, bytes: &[u8]) {
+            for byte in bytes {
+                *hash ^= u64::from(*byte);
+                *hash = (*hash).wrapping_mul(FNV_PRIME);
             }
         }
+        let mut hash = FNV_OFFSET;
+        mix(&mut hash, &(base.word.book_list.len() as u64).to_le_bytes());
+        for dict in &base.word.book_list {
+            mix(&mut hash, dict.id.as_bytes());
+            // 分隔符：不然 "ab"+"c" 与 "a"+"bc" 会撞成同一个键。
+            mix(&mut hash, &[0]);
+            mix(&mut hash, &(dict.statistics.len() as u64).to_le_bytes());
+            // 最后一条的每个字段都混进来：将来若出现「就地改写最后一条」的路径，
+            // 条数不变也能让缓存失效。只兜最后一条是刻意的——O(1) 成本，覆盖
+            // 「追加之后又改一笔」这种最常见的写法；真要逐条改写，就该重新审视
+            // 「统计只追加」这条前提，而不是把指纹做成全量哈希（那等于每帧全扫）。
+            if let Some(last) = dict.statistics.last() {
+                mix(&mut hash, &last.start_date.to_le_bytes());
+                mix(&mut hash, &last.spend.to_le_bytes());
+                mix(&mut hash, &(last.total as u64).to_le_bytes());
+                mix(&mut hash, &(last.new_words as u64).to_le_bytes());
+                mix(&mut hash, &(last.review as u64).to_le_bytes());
+                mix(&mut hash, &(last.wrong as u64).to_le_bytes());
+            }
+        }
+        hash
     }
-    map
+}
+
+/// 按本地自然日聚合所有词典的 statistics。
+///
+/// 只取跨词典合并的那一份；要同时拿到每本词典的结果就用
+/// [`DailyAggregate::build`]（同一套聚合，省一遍遍历）。
+pub fn daily_totals(base: &BaseState) -> BTreeMap<NaiveDate, DayTotals> {
+    DailyAggregate::build(base).all
 }
 
 /// 按本地自然日聚合**单本词典**的 statistics。
 ///
 /// 与 [`daily_totals`] 的跨词典聚合相对：结算弹层的「本周记录」只统计当前词典，
-/// 与上游 `Statistics.vue` 的口径一致。
+/// 与上游 `Statistics.vue` 的口径一致。它同时也是 [`DailyAggregate`] 每本词典
+/// 那一份的唯一实现。
+///
+/// 跨天会话的每条记录都重复携带整场会话的计数（与 Web 存档一致）。计数只归到
+/// 开始日（single / start / 无角色的旧记录），中间日与结束日只计时长，否则累计
+/// 统计会把同一场会话的新词/复习/错词重复累加多次。
 pub fn daily_totals_for_dict(dict: &Dict) -> BTreeMap<NaiveDate, DayTotals> {
     let mut map: BTreeMap<NaiveDate, DayTotals> = BTreeMap::new();
     for item in &dict.statistics {
