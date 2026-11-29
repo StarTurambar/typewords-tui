@@ -97,7 +97,7 @@ fn audio_path(word: &str, kind: u8) -> Option<PathBuf> {
 /// 只查文件系统、不起进程；真正的下载失败发生在后台，那时已经来不及降级，
 /// 所以「能不能跑」必须在这里一次性判定完。工具可用性在一次运行内是常量，
 /// 探测结果缓存下来：每个新词都重扫 PATH 并重复写同一条日志没有意义。
-fn missing_tool() -> Option<String> {
+pub(crate) fn missing_tool() -> Option<String> {
     static MISSING: OnceLock<Option<String>> = OnceLock::new();
     MISSING
         .get_or_init(|| {

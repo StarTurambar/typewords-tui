@@ -119,7 +119,7 @@ src/ 按目录分组（只记职责，不记文件数）：
 
 | 命令 | 行为 | 进入 TUI |
 | --- | --- | --- |
-| tw doctor | 打印版本、数据 / 资源目录、每本词库的实际可练习词数与文件路径、5 份存档大小、主题 id / 名称 / 告警；只读，不取数据目录锁 | 否 |
+| tw doctor | 打印版本、数据 / 资源目录、每本词库的实际可练习词数与文件路径、5 份存档大小、主题 id / 名称 / 告警、音频可用性（`tts::availability` 与 `player::missing_tool`）；只读，不取数据目录锁 | 否 |
 | tw task | 装载存档与词库，用 --seed（缺省 42）生成今日任务，打印词库、进度、新词 / 复习 / 到期数与前 5 个词；取数据目录锁 | 否 |
 | tw import-dict FILE | 校验词条数组 JSON，复制到 home/dicts/en/word/，登记 home/list/word.json；取锁 | 否 |
 | tw export-dict [DICT_ID] [--out FILE] | 按 id / enName（缺省 --dict，再缺省当前学习词库）导出词条数组 JSON；内置词典从存档取词条，普通词库从词条文件补齐；只读，不取锁 | 否 |
