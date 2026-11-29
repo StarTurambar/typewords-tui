@@ -50,7 +50,7 @@ typewords-tui 是上游 [TypeWords](https://github.com/zyronon/TypeWords)（Nuxt
 - 子进程仅限音频：Windows 的常驻 PowerShell TTS、外部播放器（ffplay / mpv / vlc）。它们即发即忘或常驻复用，不阻塞事件循环。
 - 依赖树中没有 HTTP / WebSocket / 音频解码库。可选的有道发音用系统 curl 下载 mp3，再交给外部播放器。
 - 所有随机性来自注入的 Rng；--seed 固定后，今日任务、题目顺序与错词重练都可复现。
-- 每帧全量重绘；事件轮询 100 ms，一次最多处理 64 个事件。
+- 每帧全量重绘；事件轮询 100 ms，一次最多处理 64 个事件。因此**一帧里不能有随词库规模增长的重复计算**：词条页的过滤结果就是按帧缓存的（见 7.4 与 `app/words_cache.rs`）。
 
 ## 3. 分层与依赖规则
 
@@ -187,7 +187,7 @@ App 是唯一的状态持有者。输入分两条路径：
    启动/定时  -> App::bootstrap / App::on_tick -> 初始化、计时、保存、Toast
                                        ui::render(&App) 只读绘制
 
-收益：键盘、鼠标、测试共享同一条迁移路径；渲染层没有隐藏副作用；新增非练习交互只需加 Action、映射与实现。代价是两套输入路径并存，新增练习页按键时要同时照顾 on_practice_key、按钮表与帮助页文案。
+收益：键盘、鼠标、测试共享同一条迁移路径；渲染层没有隐藏副作用（唯一例外是 `filtered_word_indices` 的按帧过滤缓存，见 7.4——它是纯派生 memo，只避免重复计算，不改变任何绘制结果）；新增非练习交互只需加 Action、映射与实现。代价是两套输入路径并存，新增练习页按键时要同时照顾 on_practice_key、按钮表与帮助页文案。
 
 ### 6.2 屏幕与弹层
 
@@ -353,7 +353,7 @@ FSRS（fsrs.rs + scheduler.rs）：
 - 终端兼容别名不落盘：Ctrl+N = 下一个词、Ctrl+J = 下一阶段；别名参与冲突检查。
 - 领域层用 BaseKey / ShortcutKey 表示键位，不依赖终端 crate；app 层负责把 KeyEvent 转成 ShortcutKey。
 
-词条管理（wordbook.rs）：filter_words（搜索）、mark_know / mark_mastered / mark_unknown、sort_words（原序 / 正序 / 倒序 / 随机）、create_custom_dict；系统词典只改 dict.json，资源词库把词表写回对应词条文件并同步用户目录 length。
+词条管理（wordbook.rs）：filter_words（搜索）、mark_know / mark_mastered / mark_unknown、sort_words（原序 / 正序 / 倒序 / 随机）、create_custom_dict；系统词典只改 dict.json，资源词库把词表写回对应词条文件并同步用户目录 length。filter_words 对纯 ASCII 与「没有大写字母」的文本走免分配比较，只有确实需要折叠大小写时才复制字符串。
 
 其他：i18n::tr 是唯一文案入口（硬编码简体中文，键名对齐上游）；rng 是唯一的随机源工厂；question 用释义相似度 + 随机扰动生成 4 选 1。
 
@@ -379,7 +379,8 @@ FSRS（fsrs.rs + scheduler.rs）：
 
 ### 7.4 app
 
-- App 状态分组：启动装载（boot、store）、页面（screen、各光标）、焦点（focus、last_content_focus、viewport）、会话（session、typing、stat、identify_select）、随机源（rng、seed）、提示与弹层（toasts、quit、edit、confirm、summary）、显示开关（show_toolbar / show_panel / show_meta）、动作按钮（typing_button）、统计缓存（task_preview、today_*）、生命周期（fatal、last_activity、last_timer_tick、pending_practice_save）。
+- App 状态分组：启动装载（boot、store）、页面（screen、各光标）、焦点（focus、last_content_focus、viewport）、会话（session、typing、stat、identify_select）、随机源（rng、seed）、提示与弹层（toasts、quit、edit、confirm、summary）、显示开关（show_toolbar / show_panel / show_meta）、动作按钮（typing_button）、统计缓存（task_preview、today_*）、派生缓存（words_cache、words_rev）、生命周期（fatal、last_activity、last_timer_tick、pending_practice_save）。
+- 词条页过滤结果的缓存（`app/words_cache.rs`）：`App::filtered_word_indices` 一帧会被渲染、焦点高亮与底栏提示问 6 次，每次都是 O(词数) 全量扫描，而事件循环每 100 ms 必重绘——CET-4（2607 词）带搜索词时整帧 debug 约 10.9 ms / release 约 1.05 ms，绝大部分就是它。结果按「词典 id + 词数 + 搜索词 + 词表版本 `words_rev`」缓存，一帧最多算一次、空闲帧一次不算。`words_rev` 由 `App::touch_words` 推进：**任何改写当前词典 `words`（内容 / 顺序 / 词数）的路径都必须调用它**，否则「词数不变、内容变了」的改动（排序、改词条）会停在旧结果上；搜索词与切词典由缓存键自己兜底。缓存是纯派生数据，不进存档、不参与任何语义判定。
 - 设置页由 SETTING_ROWS 单一数据源驱动：33 行（31 配置 + 2 动作），7 个分区；SettingKind 决定提交行为（Mode 打开模式选择弹层、Theme 循环、Bool 切换、Number 打开输入弹层、Action 打开确认、Shortcuts 打开快捷键编辑页、AdvancedFsrs 打开高级 FSRS 页、AudioSource 切换）。高级 FSRS 页的行由 `AdvFsrsRow` 枚举，权重区间统一取 `domain::fsrs::weight_bounds`，修改经 `App::activate_adv_fsrs` / `apply_weight_text` 落盘。
 - 保存时机：会话开始 / 推进 / 错误 / 自测 -> 500 ms 防抖保存练习缓存；30 秒整点 -> 防抖保存；Ctrl+C -> 立即保存缓存 + 词典；结算 -> 保存词典并删除练习缓存；设置修改 -> 立即保存设置（每日词数是词典字段）；退出 / 事件循环结束 -> save_all；窗口缩放不保存。保存失败转 Error Toast，不 panic。
 - 清除所有数据：readonly 时拒绝；清缓存、恢复 BaseState / SettingState 默认、重新选学习词典、保存并刷新统计与任务；不可撤销。高级 FSRS 页的「恢复默认」只覆盖 `fsrsParameters`（含 `learning_steps` / `relearning_steps`），不动其它设置与学习记录。

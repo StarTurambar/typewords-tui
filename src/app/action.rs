@@ -993,6 +993,9 @@ impl App {
         match switched {
             Ok(()) => {
                 self.dict_cursor = position;
+                // 切词典可能就地换掉当前词典的词表（同一个 id 从词条文件
+                // 重新装载），词条页的过滤缓存要跟着失效。
+                self.touch_words();
                 self.save_dict_now();
                 // 切换资源词库会经 `normalize_study_progress` 校正进度，
                 // 必要时删掉练习断点；不让「上次任务」的缓存结论过期。

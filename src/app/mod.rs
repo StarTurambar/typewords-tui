@@ -1,5 +1,7 @@
 //! 应用状态机与事件循环。
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -40,11 +42,13 @@ pub mod focus;
 pub mod keymap;
 pub mod mouse;
 pub mod screen;
+pub mod words_cache;
 
 pub use action::Action;
 pub use dicts::{DictEntry, DictEntryKind};
 pub use focus::FocusDir;
 pub use screen::{ContentKind, ListPage};
+pub use words_cache::WordsFilterCache;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -762,6 +766,18 @@ pub struct App {
     pub words_marked: Vec<usize>,
     /// 词条管理页：排序方式
     pub words_sort: crate::domain::wordbook::SortOrder,
+    /// 词条页过滤结果的缓存（见 [`WordsFilterCache`]）。
+    ///
+    /// 一帧里过滤会被问 6 次，每次都是 O(词数) 全量扫描；缓存键由词典 /
+    /// 词数 / 搜索词 / 词表版本组成，键不变就复用。用 `RefCell` 是因为
+    /// 渲染路径只有 `&App`（`ui` 只读、不改状态），而缓存是纯派生数据，
+    /// 不参与任何语义判定。
+    words_cache: RefCell<WordsFilterCache>,
+    /// 当前词典词表的版本号：词条增删改、排序、换词典时推进。
+    ///
+    /// 词数不变但内容变了的改动（排序、改词条）只能靠它让缓存失效，
+    /// 由私有方法 `App::touch_words` 推进。
+    words_rev: u64,
     /// 词条编辑弹层
     pub word_edit: Option<WordEditState>,
     /// 文章书本列表（`Assets` → 目录项）
@@ -985,6 +1001,8 @@ impl App {
             words_search_focus: false,
             words_marked: Vec::new(),
             words_sort: crate::domain::wordbook::SortOrder::Normal,
+            words_cache: RefCell::new(WordsFilterCache::default()),
+            words_rev: 0,
             word_edit: None,
             article_books: Vec::new(),
             article_list: Vec::new(),
@@ -1361,6 +1379,8 @@ impl App {
         if let Err(err) = self.boot.ensure_study_dict() {
             self.fatal = Some(format!("加载词库失败: {err}"));
         }
+        // 整份 BaseState 被换掉了：当前词典的词表（内容 / 顺序 / 词数）都变了。
+        self.touch_words();
         self.dict_cursor = self.dict_entry_of_study().unwrap_or(0);
         self.save_dict_now();
         self.save_settings_now();
@@ -3303,6 +3323,8 @@ impl App {
                 self.refresh_practice_resume();
             }
         }
+        // 换词典不一定换 id（同一个 id 从词条文件重新装载），缓存要跟着失效。
+        self.touch_words();
         self.open_words();
     }
 
@@ -3317,14 +3339,53 @@ impl App {
         self.words_filter.clear();
         self.words_search_focus = false;
         self.words_marked.clear();
+        self.touch_words();
     }
 
     /// 当前词典里符合搜索词的词条下标。
-    pub fn filtered_word_indices(&self) -> Vec<usize> {
-        let Some(dict) = self.boot.base.study_dict() else {
-            return Vec::new();
-        };
-        crate::domain::wordbook::filter_words(&dict.words, &self.words_filter)
+    ///
+    /// 一帧里会被渲染（页头 / 列表 / 布局）、焦点高亮与底栏提示各问一次，
+    /// 结果按 [`WordsFilterCache`] 的键缓存：键不变就复用，一帧最多算一次。
+    /// 返回 `Rc<[usize]>` 而不是 `Vec`——调用方只是读，复制一份下标表等于
+    /// 把「每帧 6 次全量扫描」换成「每帧 6 次全量复制」。
+    pub fn filtered_word_indices(&self) -> Rc<[usize]> {
+        let dict = self.boot.base.study_dict();
+        let dict_id = dict.map(|dict| dict.id.as_str());
+        let words = dict.map_or(&[][..], |dict| dict.words.as_slice());
+        if self.words_cache.borrow().is_valid(
+            dict_id,
+            words.len(),
+            &self.words_filter,
+            self.words_rev,
+        ) {
+            return self.words_cache.borrow().indices();
+        }
+        let indices = crate::domain::wordbook::filter_words(words, &self.words_filter);
+        self.words_cache.borrow_mut().store(
+            dict_id,
+            words.len(),
+            &self.words_filter,
+            self.words_rev,
+            indices,
+        );
+        self.words_cache.borrow().indices()
+    }
+
+    /// 词条页过滤结果被真正重算的次数（回归测试用：一帧最多一次）。
+    ///
+    /// 只给 `tests/words_filter_cache.rs` 数调用次数用，不是给业务调用的接口。
+    #[doc(hidden)]
+    pub fn words_filter_computations(&self) -> u64 {
+        self.words_cache.borrow().computations()
+    }
+
+    /// 词表变了：让过滤缓存失效。
+    ///
+    /// 凡是改写当前词典 `words`（内容 / 顺序 / 词数）的路径都必须调用它，
+    /// 否则词条页会停在旧的过滤结果上。搜索词与切词典由缓存键自己兜底，
+    /// 这里管的是「键看不出来」的那一半。
+    fn touch_words(&mut self) {
+        self.words_rev = self.words_rev.wrapping_add(1);
     }
 
     /// 当前词典是不是系统词典（收藏 / 错词 / 已掌握，词条存在存档里）。
@@ -3342,6 +3403,8 @@ impl App {
     /// 「临时文件 + fsync + rename」的原子写——资源目录里的内置词库随发布包
     /// 分发，一旦被改写就再也恢复不了。
     fn persist_words(&mut self) {
+        // 排序 / 改词条 / 删词条都从这里落盘，词表已经变过了。
+        self.touch_words();
         if self.words_is_system() {
             self.save_dict_now();
             return;
@@ -3483,10 +3546,14 @@ impl App {
         }
     }
 
+    /// 词条页光标所指词条的原始下标（过滤后的行号 → 词典里的下标）。
+    fn words_cursor_index(&self) -> Option<usize> {
+        self.filtered_word_indices().get(self.words_cursor).copied()
+    }
+
     /// 编辑当前词条。
     fn edit_current_word(&mut self) {
-        let indices = self.filtered_word_indices();
-        let Some(index) = indices.get(self.words_cursor).copied() else {
+        let Some(index) = self.words_cursor_index() else {
             return;
         };
         self.open_word_edit(Some(index));
@@ -3616,8 +3683,7 @@ impl App {
 
     /// 删除当前选中的词条。
     fn delete_current_word(&mut self) {
-        let indices = self.filtered_word_indices();
-        let Some(index) = indices.get(self.words_cursor).copied() else {
+        let Some(index) = self.words_cursor_index() else {
             return;
         };
         let Some(dict) = self.boot.base.study_dict_mut() else {
@@ -3672,6 +3738,9 @@ impl App {
             }
         }
         self.words_marked.clear();
+        // 批量标记可能改写当前词典本身（错词本里「认识」会删词），
+        // 词数 / 内容都可能变，缓存跟着失效。
+        self.touch_words();
         self.save_dict_now();
         self.toast(
             NoticeLevel::Success,
