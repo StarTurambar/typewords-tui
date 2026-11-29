@@ -25,7 +25,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use crate::app::{Action, App, FocusDir, Screen};
+use crate::app::{Action, App, ContentKind, FocusDir, Screen};
 use crate::domain::shortcut::ShortcutAction;
 use crate::ui::home;
 use crate::ui::shell::{self, Nav};
@@ -49,24 +49,15 @@ pub enum NavOrientation {
     Horizontal,
 }
 
-/// 该页面是否套外壳、共用两栏焦点模型。
+/// 该页面是否参与两栏焦点导航（内容区有页面光标 / 几何目标）。
 ///
-/// 练习页与文章跟打页是全屏页面，不画侧栏；单词测试页是专用答题页，
-/// 键位由键位表单独处理。这些页面不参与焦点导航。
+/// 只从 `Screen::content_kind` 派生，不再单独维护一份白名单。注意它问的是
+/// 「焦点」，不是「画不画外壳」：练习页与文章跟打页整屏绘制、单词测试页套
+/// 外壳画侧栏，但三者都不参与焦点导航（分类 `ContentKind::NoPageFocus`）；
+/// 外壳与否见 `ui::hit::is_fullscreen`（练习 / 跟打中打开的整屏帮助是特例）。
+/// 新增 `Screen` 变体时分类表会编译失败，这里不需要跟着改。
 pub fn supports_focus(screen: Screen) -> bool {
-    matches!(
-        screen,
-        Screen::Home
-            | Screen::Articles
-            | Screen::DictPicker
-            | Screen::Stats
-            | Screen::Settings
-            | Screen::Words
-            | Screen::Flows
-            | Screen::Shortcuts
-            | Screen::AdvFsrs
-            | Screen::Help
-    )
+    screen.content_kind() != ContentKind::NoPageFocus
 }
 
 /// 当前是否启用键盘焦点导航。

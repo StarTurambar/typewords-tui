@@ -91,7 +91,7 @@ src/ 按目录分组（只记职责，不记文件数）：
 | 目录 | 文件与职责 |
 | --- | --- |
 | src/ | main.rs 入口（第一件事装 panic 钩子）；lib.rs 模块声明、run()、版本行；cli.rs 参数 / 6 个子命令；paths.rs 数据目录与资源目录解析；bootstrap.rs 启动装载；fs.rs 原子写与目录锁；backup.rs 网页版 BackupData v5 导入导出；logging.rs 运行日志；crash.rs 崩溃报告与早退保护 |
-| src/app/ | mod.rs App、事件循环、on_tick、会话集成、SETTING_ROWS；action.rs Action 与 apply_action；buttons.rs 两个键入页的动作按钮；dicts.rs 词库页条目与词数唯一口径；focus.rs 焦点状态机；keymap.rs 非练习键位 → Action；mouse.rs 鼠标 → Action |
+| src/app/ | mod.rs App、事件循环、on_tick、会话集成、SETTING_ROWS；action.rs Action 与 apply_action；buttons.rs 两个键入页的动作按钮；dicts.rs 词库页条目与词数唯一口径；focus.rs 焦点状态机；keymap.rs 非练习键位 → Action；mouse.rs 鼠标 → Action；screen.rs Screen 的内容区分类表（焦点 / 方向键 / Enter 的唯一依据） |
 | src/audio/ | mod.rs 音频分发与 PATH 探测；bell.rs 终端响铃；tts.rs 系统 TTS（Windows 常驻 PowerShell）；player.rs 有道发音下载与外部播放器；reap.rs 即发即忘子进程的收割 |
 | src/domain/ | mod.rs；types.rs 存档模型与整数枚举；constants.rs；catalog.rs 词库目录 / 词条加载 / import_dict（导出的读取与写回在 cli.rs，因为要读存档里的内置词典）；study_task.rs 今日任务；fsrs.rs FSRS-6 移植；scheduler.rs 评级与到期；typing.rs 键入状态机；question.rs 自测题；session.rs 练习会话；article.rs 文章模型 / 断句 / 跟打；shortcut.rs 42 动作键位表；wordbook.rs 词条管理；statistics.rs 统计落盘与聚合；timer.rs 计时；i18n.rs 中文文案；rng.rs 可注入随机源 |
 | src/domain/flow/ | mod.rs 内置流程 / 游标 / 相位 / 展示；navigator.rs 推进器与快照恢复；store.rs 自建流程数据结构 |
@@ -197,7 +197,7 @@ App 是唯一的状态持有者。输入分两条路径：
 | --- | --- | --- |
 | Home | 主页 | 侧栏「单词」；数字 1 |
 | Practice | 练习页 | 全屏；Enter / f / 结算继续 |
-| WordTest | 单词测试 | 专用答题页；不套外壳 |
+| WordTest | 单词测试 | 专用答题页；套外壳画侧栏，但不参与焦点导航 |
 | Words | 词条管理 | 词库页 w |
 | Articles | 文章列表 | 侧栏「文章」；数字 2 或主页 a |
 | ArticlePractice | 文章跟打 | 全屏 |
@@ -211,6 +211,8 @@ App 是唯一的状态持有者。输入分两条路径：
 
 7 种弹层：summary、edit、confirm、word_edit、mode_picker、group_picker、collect_picker。正常交互中互斥；渲染顺序固定为 summary → edit → confirm → word_edit → mode_picker → group_picker → collect_picker（后画的在上），打开时给全 buffer 加 DIM 模拟遮罩。
 
+「有没有弹层」只有一份判定：`ui::hit::modal_open`。渲染遮罩（`ui::render`）、鼠标命中（`ui::hit`，决定点击是否穿透到下层页面）、焦点让位（`ui::focus::enabled` 与 `App::sync_focus_from_pointer`）与按键路由（`App::on_key`，决定按键交给弹层还是下层键位表）都读它。新增弹层除了改这一处，还要在 `keymap::overlay_action` 里加一条**有序**分派（决定哪个弹层吃这个键，不能合并成布尔判定），外加 `overlays.rs` 的 render / targets 与 `ui/mod.rs` 的绘制顺序。
+
 不变量：
 
 - 练习中禁止切页：navigate_to 在有 session 时直接返回；练习页只能通过 Ctrl+C 或完成结算离开。
@@ -218,6 +220,7 @@ App 是唯一的状态持有者。输入分两条路径：
 - 所有切屏走 App::set_screen：清空焦点并按页面类型设置默认焦点（主页选中主按钮，其它套外壳页面选中内容区，全屏练习页无焦点）。
 - Back 的语义：先关弹层，再按屏返回；设置页先保存设置，词库 / 统计回主页，帮助页按是否有会话回练习页或主页。
 - 键盘焦点存稳定身份（导航栏 NavId、主页 ContentId、其它页面 Page），不存坐标；导航栏与主页每次按键前按当前布局重新解析，元素消失即清空并提示，不会误触发动作。
+- 鼠标单击列表行 = **只移动光标 / 切换勾选，不执行该行的主操作（激活）**。文章页左栏点行发 `ArticleBookMove`（换书即选书）、右栏发 `ArticleMove`；流程页发 `FlowMove`；词条页未勾选行发 `WordsMove`、已勾选行发 `WordsToggleMark`（取消那一行的勾选）。激活只有两个来源：`Enter`，或词库 / 设置 / 高级 FSRS / 快捷键四页的「再点已选中行」（对已选中行发 `ActivateDict` / `ActivateSetting` / `AdvFsrsActivate` / `ShortcutCapture`）；另外词库页详情区还有一个显式的「Enter 设为当前」按钮，对 `dict_cursor` 发 `ActivateDict`。`Action` 里不再保留「点击激活」的通用变体，新增列表页不要顺手加一个——那会变成没人调用的死变体。
 
 ### 6.3 一轮练习的数据流
 
@@ -390,7 +393,8 @@ FSRS（fsrs.rs + scheduler.rs）：
 - 键盘焦点：FocusId 三态（Nav / Content / Page）；宽屏两栏（导航栏 ↔ 内容区），窄屏顶栏横向导航；主页内容区按视觉行带移动；高亮整块使用 accent 底。
 - 大字：5x7 点阵，每两个纵向像素合并进一个终端单元；空间足够时 2 倍放大；遮罩用空心方框；非 ASCII 回退普通文本。
 - 通用部件 widgets：display_width / fit_text / wrap_text / footer_hints / progress bar / centered_rect / modal_block；所有宽度计算必须走 unicode-width，不用 chars().count()。
-- 新增页面检查单：Screen 变体、ui::render 与 ui/hit 分支、shell 的 Nav（若进侧栏）、layout + render + targets、ui_snapshots 快照、焦点支持（若套外壳）。
+- 新增页面检查单：Screen 变体、ui::render 与 ui/hit 分支、shell 的 Nav（若进侧栏）、layout + render + targets、ui_snapshots 快照；焦点与方向键见下一条。
+- 内容区分类：`Screen::content_kind`（src/app/screen.rs）是「内容区能做什么」的唯一一张穷尽表——焦点白名单 `ui::focus::supports_focus`、方向键 `App::move_selection_page`、Enter `App::activate_page_selection` 与通用选择 `App::move_selection` / `App::activate_selection` 全部从它派生。新增 `Screen` 变体时这张表编译失败，必须先选一个 `ContentKind`（列表页还要选 `ListPage`），不会出现「焦点白名单加了、方向键忘了接」的静默漏接。这张表只回答「内容区能做什么」，与「画不画外壳」正交：单词测试页走 `shell::render` 画侧栏，但内容区没有页面光标，分类是 `NoPageFocus`；外壳与否由 `ui::hit::is_fullscreen` 决定（练习 / 跟打中打开的整屏帮助是特例）。
 
 ### 7.6 audio / backup / bootstrap / cli
 
@@ -426,8 +430,9 @@ FSRS（fsrs.rs + scheduler.rs）：
 
 | 想做的事 | 改动位置 |
 | --- | --- |
-| 新增非练习按键 / Action | action.rs 加变体并在 apply_action 实现；keymap.rs 映射；需要点击就在对应 targets() 加 Target；需要焦点就在 ui/target.rs 加 ContentId 或 shell::nav_targets 注册；补 tests/app_drive.rs、focus_nav.rs、ui_snapshots.rs |
-| 新增页面 | Screen 加变体；ui::render 与 ui/hit 分支；侧栏页面扩展 ui/shell.rs 的 Nav；页面实现 layout + render + targets；补渲染快照与焦点测试 |
+| 新增非练习按键 / Action | action.rs 加变体并在 apply_action 实现；keymap.rs 映射；需要点击就在对应 targets() 加 Target（**列表行只发 `*Move` / `*Select`，不要发激活**，见 6.2 的鼠标语义）；需要焦点就在 ui/target.rs 加 ContentId 或 shell::nav_targets 注册；补 tests/app_drive.rs、focus_nav.rs、ui_snapshots.rs |
+| 新增页面 | Screen 加变体；**app/screen.rs 的 `Screen::content_kind` 选一个分类**（编译不过就是这里漏了，焦点 / 方向键 / Enter 都从它派生）；ui::render 与 ui/hit 分支；侧栏页面扩展 ui/shell.rs 的 Nav；页面实现 layout + render + targets；补渲染快照与焦点测试 |
+| 新增弹层 | 在 ui/hit.rs 的 `modal_open` 加一条判空（遮罩、点击穿透、焦点让位与按键路由共用这一份判定）；在 keymap.rs 的 `overlay_action` 加一条有序分派（哪个弹层吃这个键）；overlays.rs 加 render + targets；ui/mod.rs 的渲染顺序里插到正确位置；补 tests/overlay_keys.rs 与 ui_matrix.rs 的弹层矩阵 |
 | 新增设置项 | domain/types.rs 的 SettingState 字段与默认值 -> app/mod.rs 的 SETTING_ROWS、EditTarget、number/bool 读写 -> ui/settings.rs 分区与格式化 -> domain/i18n.rs 文案 -> docs/settings.md -> 测试。普通新增字段走默认值 / extra，无需升版本 |
 | 新增内置流程 / 模式 | types.rs 的 WordPracticeMode（编号与上游一致）-> constants.rs 的 PRACTICE_MODE_NAMES -> flow/mod.rs 的 builtin_flow / get_flow_id_for_mode / BUILTIN_FLOW_MODES -> app/mod.rs 的 practice_modes -> cli.rs 的 parse_mode -> i18n -> tests/flow_parity.rs |
 | 新增存档字段 | domain/types.rs（保持 serde 约定）-> store/mod.rs 版本处理 -> docs/persistence.md -> tests/store_roundtrip.rs。旧存档必须能靠 serde(default) 读取 |
