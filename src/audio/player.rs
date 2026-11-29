@@ -116,8 +116,11 @@ const AUDIO_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 /// 清理目录里过期的 mp3。
 ///
 /// 只碰本程序自己创建的 `typewords-tui-audio` 目录里的 `.mp3`；mtime 读不到
-/// 或落在未来（时钟回拨、文件被复制）时一律保留，与 `logging::prune_matching`
-/// 同一套口径。
+/// 或落在未来（时钟回拨、文件被复制）时一律保留。
+///
+/// 这里与 `logging::prune_matching` 刻意不同：那边把「mtime 远在未来」当过期，
+/// 因为日志目录无限增长会一直占着盘；而这里的 mp3 可能正被另一个实例播放，
+/// 宁可多留几个文件，也不误删正在播的那一个（目录由本程序独占，量级也就几十个）。
 fn prune_old(dir: &Path, now: SystemTime, keep: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;

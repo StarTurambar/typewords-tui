@@ -331,16 +331,30 @@ pub fn prune_matching_except(
         let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
             continue;
         };
-        if is_expired(now.duration_since(modified).ok(), keep) && fs::remove_file(&path).is_ok() {
+        if is_expired(now, modified, keep) && fs::remove_file(&path).is_ok() {
             removed += 1;
         }
     }
     removed
 }
 
-/// 修改时间早于保留窗口才删除；时间戳在未来（时钟回拨）时保留。
-fn is_expired(age: Option<Duration>, keep: Duration) -> bool {
-    age.is_some_and(|age| age > keep)
+/// 文件是否已经超出保留窗口。
+///
+/// - 修改时间在 `now` 之前、且差值超过 `keep`：过期，删；
+/// - 修改时间在 `now` 之后（时钟回拨 / 时钟偏差）、且差值超过 `keep`：**同样算
+///   过期**。早先这里一律保留，于是时钟回拨期间 `duration_since` 全返回 `Err`，
+///   保留策略**完全失效**——回拨一年就是三百多个日志文件一个都不删；而时间修回
+///   之后它们又同时「早于 14 / 30 天」，下一次启动一次性全删，正好删掉排障最需要
+///   的那批现场。
+/// - 读不到修改时间：保留。宁可多留，不可误删。
+///
+/// 对「未来」的容差就是 `keep` 本身：文件因为时钟偏差落在未来几秒 / 几分钟是
+/// 正常的，那种情况离窗口还差得远，不该删。
+fn is_expired(now: SystemTime, modified: SystemTime, keep: Duration) -> bool {
+    match now.duration_since(modified) {
+        Ok(age) => age > keep,
+        Err(err) => err.duration() > keep,
+    }
 }
 
 #[cfg(test)]
@@ -385,12 +399,43 @@ mod tests {
     }
 
     #[test]
-    fn expiry_requires_a_known_age_beyond_the_window() {
+    fn expiry_needs_an_age_beyond_the_window_in_either_direction() {
         let keep = Duration::from_secs(7 * SECONDS_PER_DAY);
-        assert!(is_expired(Some(keep + Duration::from_secs(1)), keep));
-        assert!(!is_expired(Some(keep), keep));
-        // 时钟回拨 / 读取不到修改时间时保留文件，宁可多留不可误删。
-        assert!(!is_expired(None, keep));
+        let now = SystemTime::now();
+        assert!(is_expired(now, now - keep - Duration::from_secs(1), keep));
+        assert!(!is_expired(now, now - keep, keep), "刚好到窗口边界还不算过期");
+        assert!(!is_expired(now, now - Duration::from_secs(60), keep));
+        // 时钟偏差让刚写的文件「落在未来」：离窗口还差得远，保留。
+        assert!(!is_expired(now, now + Duration::from_secs(30), keep));
+        // 时钟回拨：修改时间远在未来同样算过期，否则保留策略会彻底失效。
+        assert!(
+            is_expired(now, now + keep + Duration::from_secs(1), keep),
+            "回拨后不能无限保留"
+        );
+    }
+
+    /// 时钟回拨写下的日志（mtime 远在未来）会被清掉，刚写的不会被误删。
+    #[test]
+    fn pruning_deletes_logs_whose_mtime_is_far_in_the_future() {
+        let dir = tempfile::tempdir().unwrap();
+        let rolled_back = dir.path().join("tw-rolled-back.log");
+        let fresh = dir.path().join("tw-fresh.log");
+        for path in [&rolled_back, &fresh] {
+            fs::write(path, "x").unwrap();
+        }
+        let keep = Duration::from_secs(LOG_KEEP_DAYS * SECONDS_PER_DAY);
+        let future = SystemTime::now() + keep + Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(&rolled_back)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+
+        let removed = prune_matching(dir.path(), LOG_PREFIX, LOG_SUFFIX, keep);
+        assert_eq!(removed, 1, "只有修改时间远在未来的那份该删");
+        assert!(!rolled_back.exists(), "时钟回拨期间写下的日志不能无限保留");
+        assert!(fresh.is_file(), "刚写的日志必须保留");
     }
 
     #[test]
