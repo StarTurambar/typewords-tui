@@ -12,6 +12,11 @@
 
 - **`tw doctor` 报告音频可用性**：此前它只报路径、词库、存档与主题，朗读没声音时无从判断是「设置关掉了」还是「系统里根本没有 TTS 程序」。现在多一段「音频」：系统 TTS 走哪个程序（Windows `powershell` / macOS `say` / Linux `espeak-ng` 或回退的 `spd-say`）或缺什么，以及有道发音的解释器、`curl` 与播放器是否齐全。纯 PATH 探测，不起进程、不联网、不取锁。
 
+### 变更
+
+- **依赖清单收紧**：`Cargo.toml` 删掉从未使用的 `thiserror`（领域层没有专属错误类型，跨层仍走 `anyhow`）与 `[dev-dependencies]` 里重复声明的 `unicode-width`；`ratatui` 关闭默认 features，只留实际用到的 `crossterm` / `layout-cache` / `underline-color`，日历组件与 `text!` / `line!` / `span!` 一类宏都不再参与编译（`ratatui-macros` 与 `time` 系列共 6 个 crate 退出构建图；`Cargo.lock` 删掉 `ratatui-macros` 条目与本包对 `thiserror` 的直接依赖，共 12 行）。界面与运行时行为无变化，`Cargo.lock` 之外没有产物变化。
+- **许可证标识符改用 SPDX 写法**：`Cargo.toml` 的 `license` 从已废弃的 `GPL-3.0`（SPDX 自许可列表 3.0 起标为 Deprecated）改成合法表达式 `GPL-3.0-only`——历史含义本就是「仅第 3 版」，与 `LICENSE` 全文、无「or later」声明一致，许可意图不变；README、`docs/` 与帮助页的「GPL-3.0」措辞照旧。
+
 ### 修复
 
 - **Linux / macOS 发布包的崩溃报告重新带上函数名**：release profile 此前是 `strip = true`，把符号表一起剥掉，这两个平台的发布包崩溃报告里「回溯」段基本只剩地址，与文档承诺的「完整回溯」不符。现在改成 `strip = "debuginfo"`：保留符号表（函数名可读），只去掉调试信息（源码行号与局部变量仍需 debug 构建复现）；Windows 发布包不带 PDB，仍可能只剩地址，文档已注明。

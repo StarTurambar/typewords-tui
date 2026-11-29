@@ -148,7 +148,7 @@ cargo run --quiet --example shot -- practice 120 40 dark --plain                
 - **错误处理**：跨层边界用 `anyhow::Result`；启动期不可恢复错误在进入终端前 `bail!`，运行期可恢复错误转 Toast；不用 panic 作控制流。
 - **状态与布局**：只在 app 层改状态；`layout()` 结果同时给 `render()` 与 `targets()`，新增可点击区域必须注册并在测试里校验。
 - **提交信息**：conventional 前缀（`feat(tui):`、`fix(paths):`、`refactor(...):`、`docs:`、`chore:`），一个提交聚焦一件事，说明动机与影响面。
-- **依赖**：新增前先确认必要性（保持轻量：无 HTTP 客户端、无音频 crate，发音走系统 TTS 与外部播放器），并一并更新 `Cargo.lock`。
+- **依赖**：新增前先确认必要性（保持轻量：无 HTTP 客户端、无音频 crate，发音走系统 TTS 与外部播放器），并一并更新 `Cargo.lock`。清单里不留「预留依赖」：没有被 `src/`、`tests/`、`examples/` 用到的依赖直接删掉，真需要时再加；`[dev-dependencies]` 只放测试 / 示例独有的依赖（`[dependencies]` 里的 crate 集成测试本来就能用，不要重复声明）。
 
 ## 10. 文档维护
 

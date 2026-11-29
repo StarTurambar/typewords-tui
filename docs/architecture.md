@@ -34,12 +34,12 @@ typewords-tui 是上游 [TypeWords](https://github.com/zyronon/TypeWords)（Nuxt
 | 依赖 | 版本 | 用途 |
 | --- | --- | --- |
 | Rust（edition 2024，MSRV 1.90） | — | 程序与测试语言；release 使用 opt-level = 3、thin LTO、`strip = "debuginfo"`（保留符号表、去掉调试信息） |
-| ratatui | 0.30.2 | 终端布局、组件与渲染；事件层复用其转出的 crossterm |
+| ratatui | 0.30.2 | 终端布局、组件与渲染；事件层复用其转出的 crossterm。关闭默认 features，只开 `crossterm` / `layout-cache` / `underline-color`（日历组件与 `text!` 一类宏都没用） |
 | serde / serde_json | 1 | 存档、词库、主题 JSON；未知字段保留 |
 | chrono | 0.4 | 本地自然日、跨天时间片（带 serde） |
 | rand | 0.10 | 可注入种子的随机源与洗牌 |
 | clap | 4（derive） | 命令行参数与子命令 |
-| anyhow / thiserror | 1 / 2 | 跨层错误传播；thiserror 为预留的领域错误类型 |
+| anyhow | 1 | 跨层错误传播（领域层不引入 thiserror，需要专属错误类型时再加） |
 | dirs | 7 | 跨平台本地数据目录 |
 | unicode-width | 0.2 | CJK 显示宽度；折行、截断、命中共用 |
 | tempfile（dev） | 3 | 测试临时目录 |
