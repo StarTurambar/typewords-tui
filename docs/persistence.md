@@ -109,7 +109,7 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 
 - `dict.json` / `setting.json` 为 `Unreadable` 时**启动直接失败**（进入终端前 `bail!`），文案含路径、原因与「关闭占用后重试」，不会以默认值继续运行、退出时再覆盖原档。
 - `practice-word.json` / `practice-article.json` / `flows.json` 为 `Unreadable` 时**不隔离、不删除、当次不恢复**，本次运行内对这几份文件只读：保存 / 删除入口跳过并提示一次，退出时也不写默认值；`has_saved_practice` 与 `has_saved_article_practice` 都返回 false，不会谎称有可恢复的断点。
-- 读取容忍开头的 UTF-8 BOM：5 份存档（含 `flows.json` 的独立读路径）、`tw export-web` 的读入与两个导入入口（`tw import-dict` 的词条文件、`tw import-web` 的备份）、主题文件（`<home>/themes/*.json`）与文章资源（`assets/list/article.json`、`assets/dicts/en/article/*.json`）都会在 JSON 解析前剥离开头的一个 U+FEFF；**写回一律不带 BOM**。上游网页版的 `JSON.parse` 不接受 BOM，这里接受是有意的宽容（Windows 记事本等工具默认带 BOM），不是与上游不一致的缺陷。
+- 读取容忍开头的 UTF-8 BOM：5 份存档（含 `flows.json` 的独立读路径）、`tw export-web` 的读入与两个导入入口（`tw import-dict` 的词条文件、`tw import-web` 的备份）、主题文件（`<home>/themes/*.json`）与文章资源（`assets/list/article.json`、`assets/dicts/en/article/*.json`）都会在 JSON 解析前剥离开头的一个 U+FEFF；**写回一律不带 BOM**。这两个导入入口还按 BOM 识别 UTF-16LE / UTF-16BE 并转码——PowerShell 5.1 的 `>` 写出的就是带 BOM 的 UTF-16LE；没有 BOM 的字节仍只接受 UTF-8，不做编码猜测。上游网页版的 `JSON.parse` 不接受 BOM，这里接受是有意的宽容（Windows 记事本等工具默认带 BOM），不是与上游不一致的缺陷。
 
 `bootstrap::load` 把 dict / setting 的损坏、版本过高等提示交给 `App::bootstrap` 转成 Warning Toast（`Unreadable` 是启动错误，不走 Toast）；两份断点缓存的提示都在启动时弹（单词缓存 `refresh_practice_resume`、文章缓存 `refresh_article_resume`，后者进文章页时还会再读一次；`--reset-practice` 只探测可读性、不读内容，损坏的缓存直接删，因此没有「已丢弃」提示），单词缓存若在恢复流程里才读出问题（同一次运行内文件被外部改坏）也会补弹一次；流程存档损坏有独立文案「流程存档已损坏，已隔离并恢复默认值」。读不出来的缓存 / 流程按文件各弹一次「本次运行不会写入」提示。Toast 只显示约 3.2 秒，长期排障看 `tw doctor`。
 
@@ -310,7 +310,7 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 1. `DICT_ID`（id 或 enName）先在词库目录里找，命中就读词条文件；全局 `--dict` 作为缺省值。两者都没有时取**当前学习词库**（`dict.json` 的 `studyIndex`），空数据目录还没有当前词库则报错并提示用 `tw doctor` 查 id。
 2. 没在词库目录命中的再查存档：收藏 / 错词 / 已掌握的词条只在 `dict.json` 里，没有词条文件；普通词库的词表在存档落盘时被 `shake_common_dict` 清空，按 id / enName 回词条文件补齐，所以导出的始终是完整词表。
 3. 词条按 `Word` 序列化成词条数组（pretty JSON，与 8.2 同格式），空词条被 `Word::is_usable` 过滤；过滤后为空直接报错 `词库中没有可用单词: <名称>`，而不是写出一个 `import-dict` 会拒收的 `[]`。
-4. `--out` 缺省写到标准输出（只有 JSON，可直接重定向或接管道）；写文件走原子写（同 `import-dict`），中途失败不会留下半个词库文件。常见失败文案：`未找到词库: <id>（用 tw doctor 查看全部词库 id）`、`还没有当前学习词库，请指定 DICT_ID（tw doctor 可列出全部词库 id）`、`词库中没有可用单词: <名称>`、`写入词库文件失败: <path>`。
+4. `--out` 缺省写到标准输出（只有 JSON，可直接重定向或接管道；输出始终 UTF-8，PowerShell 5.1 的 `>` 会把它写成 UTF-16LE，导入端能按 BOM 读回，跨工具时请用 `--out`）；写文件走原子写（同 `import-dict`），中途失败不会留下半个词库文件。常见失败文案：`未找到词库: <id>（用 tw doctor 查看全部词库 id）`、`还没有当前学习词库，请指定 DICT_ID（tw doctor 可列出全部词库 id）`、`词库中没有可用单词: <名称>`、`写入词库文件失败: <path>`。
 
 ## 10. 与 Web 数据互通
 
@@ -328,7 +328,7 @@ TUI 不读写浏览器 IndexedDB，互通靠 `tw import-web` / `tw export-web`�
 - 覆盖前先把旧文件复制成 `<文件名>.bak-<时间戳>.json`（同一秒重名加 `-2`、`-3`；备份也走原子写，不会留下半截 `.bak`）。多个文件写入途中失败时按备份逆序回滚，恢复同样是原子写。错误信息按实际情况给：一份都没写成就报「没有存档被改动」，写过则分别列出「已回滚: …」与「未能回滚: …」，每一项都带对应的 `.bak`（导入前不存在的存档回滚时删除，没有 `.bak`）——回滚全部失败时磁盘上已是导入后的内容，不会谎称没改动。`.bak` 不自动清理。
 - 文章断点按来源分流：带 `tuiPracticeData` 扩展（TUI 导出）或本身就是 TUI 原生 `practiceData` 的，规范化写入 `practice-article.json`；空占位（`{}`）不动本地；`val` 缺失或不是对象（如 `null`）记「已丢弃」并说明原因，本地文件不动；网页版自身的三级游标没有文章 id，无法映射，同样报「已丢弃」。
 
-**`tw export-web [--out FILE]`**（只读入口，不取锁）：读出四份存档原文，**缺失、不可解析或不是存档信封的**都用空信封 `{"val": {}, "version": N}` 占位——导出是抢救数据的通道，一份存档坏掉不该让整次导出失败；读不到 / 解析失败 / 形状不对（非对象、缺 `version` 或 `val`）的那几份各在 **stderr** 打一条警告（带文件名与原因，例如 `警告：dict.json 不可解析，已用空信封占位：…`），**标准输出始终只有备份 JSON**，可直接重定向或接管道；`--out` 写文件走原子写（同 `export-dict`），中途失败不会留下半截备份。拼成 v5 备份（pretty JSON）。文章断点被包成网页版能安全解析的信封：Web 三级游标置 0、`statStoreData` 用非空对象（带 `spend` 与来自 `updated_at` 的 `startDate`），真正的 TUI 断点放在 `tuiPracticeData` 里——网页版原样存取、不读它，只要不在文章页推进进度就能随备份往返。
+**`tw export-web [--out FILE]`**（只读入口，不取锁）：读出四份存档原文，**缺失、不可解析或不是存档信封的**都用空信封 `{"val": {}, "version": N}` 占位——导出是抢救数据的通道，一份存档坏掉不该让整次导出失败；读不到 / 解析失败 / 形状不对（非对象、缺 `version` 或 `val`）的那几份各在 **stderr** 打一条警告（带文件名与原因，例如 `警告：dict.json 不可解析，已用空信封占位：…`），**标准输出始终只有备份 JSON**，可直接重定向或接管道（输出始终 UTF-8，重定向的编码注意同 `export-dict`）；`--out` 写文件走原子写（同 `export-dict`），中途失败不会留下半截备份。拼成 v5 备份（pretty JSON）。文章断点被包成网页版能安全解析的信封：Web 三级游标置 0、`statStoreData` 用非空对象（带 `spend` 与来自 `updated_at` 的 `startDate`），真正的 TUI 断点放在 `tuiPracticeData` 里——网页版原样存取、不读它，只要不在文章页推进进度就能随备份往返。
 
 **手工迁移**：先在网页版导出备份取 `data.json`（或从开发者工具读 IndexedDB 的两个 key），退出所有 tw 实例并备份 `<home>`，然后 `dict.json = data.val.dict`、`setting.json = data.val.setting`，需要断点时 `practice-word.json = data.val.PracticeSaveWord`（`updated_at` 可缺省）；文章断点不要手工拼。启动后用 `tw doctor` 核对路径与存档大小，再进设置页确认主题等字段。当前学习词典在资源里不存在时，启动按「原 id → `cet4` → 第一本词库」回退（`ensure_study_dict`）；`studyIndex` 指向系统词典时原样保留。
 

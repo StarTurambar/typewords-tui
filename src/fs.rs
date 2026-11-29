@@ -83,8 +83,44 @@ pub fn read_text_limited(path: &Path, limit: u64) -> Result<String> {
     }
     // IO 错误原样交给调用方补上下文（两个导入入口分别说「读取词库失败」与
     // 「读取 <path> 失败」）。
-    let text = fs::read_to_string(path)?;
-    Ok(text)
+    let bytes = fs::read(path)?;
+    decode_import_text(&bytes)
+}
+
+/// 把导入文件的字节解成 UTF-8 文本：有 BOM 就按 BOM 转码，没有就只认 UTF-8。
+///
+/// `FF FE` / `FE FF` 是 UTF-16LE / UTF-16BE 的 BOM。Windows PowerShell 5.1
+/// 的 `tw export-web > backup.json` 写出的正是带 BOM 的 UTF-16LE（每个 ASCII
+/// 字符后面跟一个 NUL），按 UTF-8 读会得到「stream did not contain valid
+/// UTF-8」，用户刚导出的备份看起来像坏了。BOM 是明确的编码声明，按它转码
+/// 与存档容忍开头 U+FEFF 是同一口径；没有 BOM 的字节不做编码猜测，仍只
+/// 接受 UTF-8。
+fn decode_import_text(bytes: &[u8]) -> Result<String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16_text(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16_text(rest, u16::from_be_bytes);
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|err| anyhow!("文件不是有效的 UTF-8 文本: {err}"))
+}
+
+/// 把去掉 BOM 的 UTF-16 字节转成字符串：奇数长度或坏代理项都按「可能被截断」报，
+/// 不把截断说成编码不认。
+fn utf16_text(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Result<String> {
+    if !bytes.len().is_multiple_of(2) {
+        return Err(anyhow!(
+            "UTF-16 文本的字节数是奇数（{}），文件可能被截断",
+            bytes.len()
+        ));
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| unit(*pair))
+        .collect();
+    String::from_utf16(&units).map_err(|_| anyhow!("UTF-16 文本含无法解码的代理项，文件可能被截断"))
 }
 
 /// 把字节数写成给人看的大小：≥ 1 MiB 用 MiB、≥ 1 KiB 用 KiB，否则字节。
@@ -528,6 +564,57 @@ mod tests {
             !message.contains(&path.display().to_string()),
             "路径由调用方补上下文，这里不该再拼一遍: {message}"
         );
+    }
+
+    /// PowerShell 5.1 的 `>` 写出带 BOM 的 UTF-16LE：按 BOM 转码，不报编码错误。
+    ///
+    /// 带 BOM 的 UTF-16BE 走同一分支的另一半；两种都必须解回原文。
+    #[test]
+    fn read_text_limited_decodes_utf16_with_a_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        let text = "{\"name\":\"单词\"}";
+
+        fs::write(&path, utf16_bytes(text, true)).unwrap();
+        assert_eq!(
+            read_text_limited(&path, 1024).expect("UTF-16LE 应可读"),
+            text
+        );
+
+        fs::write(&path, utf16_bytes(text, false)).unwrap();
+        assert_eq!(
+            read_text_limited(&path, 1024).expect("UTF-16BE 应可读"),
+            text
+        );
+    }
+
+    /// 奇数长度说明文件被截断：文案要说「可能被截断」，不要装成编码不认。
+    #[test]
+    fn read_text_limited_reports_a_truncated_utf16_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.json");
+        fs::write(&path, [0xFF, 0xFE, b'{', 0x00, b'"']).unwrap();
+
+        let err = read_text_limited(&path, 1024).expect_err("奇数长度应报错");
+        let message = err.to_string();
+        assert!(message.contains("可能被截断"), "{message}");
+    }
+
+    /// 按平台字节序拼出带 BOM 的 UTF-16：测试里不引额外依赖。
+    fn utf16_bytes(text: &str, little_endian: bool) -> Vec<u8> {
+        let mut bytes = if little_endian {
+            vec![0xFF, 0xFE]
+        } else {
+            vec![0xFE, 0xFF]
+        };
+        for unit in text.encode_utf16() {
+            if little_endian {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            } else {
+                bytes.extend_from_slice(&unit.to_be_bytes());
+            }
+        }
+        bytes
     }
 
     /// 大文件用 MiB 显示：512 MiB 上限不该写成 536870912 字节。

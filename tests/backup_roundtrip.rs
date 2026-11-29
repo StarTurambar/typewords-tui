@@ -1088,6 +1088,29 @@ fn import_web_accepts_a_backup_with_a_utf8_bom() {
     assert!(target_store.practice_exists());
 }
 
+/// PowerShell 5.1 的 `>` 写出带 BOM 的 UTF-16LE：按 BOM 转码后备份照常导入。
+#[test]
+fn import_web_accepts_a_backup_saved_as_utf16() {
+    let fixture = common::Fixture::new();
+    let store = open_store(&fixture.home());
+    store.save_dict(&BaseState::default()).expect("写 dict");
+    store
+        .save_settings(&SettingState::default())
+        .expect("写 setting");
+    let export = backup::export_web(&store).expect("导出");
+    let path = fixture.home().join("utf16-backup.json");
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in export.text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(&path, bytes).expect("写备份");
+
+    let target = fixture.root.path().join("utf16-restored");
+    let target_store = open_store(&target);
+    let report = backup::import_web(&target_store, &path).expect("UTF-16 的备份应能导入");
+    assert_eq!(report.written.len(), 3, "应写入 dict、setting 与练习缓存");
+}
+
 /// 全部跳过时只打印「已跳过」，不再先打一句「没有可导入的存档」。
 #[test]
 fn import_web_output_does_not_contradict_itself_when_everything_is_skipped() {
