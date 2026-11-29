@@ -181,6 +181,18 @@ pub fn doctor_to(out: &mut impl Write, paths: &Paths) -> Result<()> {
     for warning in themes.warnings() {
         writeln!(out, "  ! {warning}")?;
     }
+
+    // 音频可用性：只查 PATH，不起进程、不联网。朗读没有声音时，这里是第一个
+    // 该看的地方——它和运行日志里的 warn 读的是同一处探测。
+    writeln!(out, "\n音频：")?;
+    match crate::audio::tts::availability() {
+        Ok(program) => writeln!(out, "  系统 TTS: 可用（{program}）")?,
+        Err(reason) => writeln!(out, "  系统 TTS: 不可用（{reason}）")?,
+    }
+    match crate::audio::player::missing_tool() {
+        None => writeln!(out, "  有道发音: 可用（解释器、curl 与播放器齐全）")?,
+        Some(missing) => writeln!(out, "  有道发音: 不可用（缺 {missing}）")?,
+    }
     Ok(())
 }
 

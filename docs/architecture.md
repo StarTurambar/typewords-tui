@@ -92,7 +92,7 @@ src/ 按目录分组（只记职责，不记文件数）：
 | --- | --- |
 | src/ | main.rs 入口（第一件事装 panic 钩子）；lib.rs 模块声明、run()、版本行；cli.rs 参数 / 6 个子命令；paths.rs 数据目录与资源目录解析；bootstrap.rs 启动装载；fs.rs 原子写与目录锁；backup.rs 网页版 BackupData v5 导入导出；logging.rs 运行日志；crash.rs 崩溃报告与早退保护 |
 | src/app/ | mod.rs App、事件循环、on_tick、会话集成、SETTING_ROWS；action.rs Action 与 apply_action；buttons.rs 两个键入页的动作按钮；dicts.rs 词库页条目与词数唯一口径；focus.rs 焦点状态机；keymap.rs 非练习键位 → Action；mouse.rs 鼠标 → Action |
-| src/audio/ | mod.rs 音频分发；bell.rs 终端响铃；tts.rs 系统 TTS（Windows 常驻 PowerShell）；player.rs 有道发音下载与外部播放器 |
+| src/audio/ | mod.rs 音频分发与 PATH 探测；bell.rs 终端响铃；tts.rs 系统 TTS（Windows 常驻 PowerShell）；player.rs 有道发音下载与外部播放器；reap.rs 即发即忘子进程的收割 |
 | src/domain/ | mod.rs；types.rs 存档模型与整数枚举；constants.rs；catalog.rs 词库目录 / 词条加载 / import_dict（导出的读取与写回在 cli.rs，因为要读存档里的内置词典）；study_task.rs 今日任务；fsrs.rs FSRS-6 移植；scheduler.rs 评级与到期；typing.rs 键入状态机；question.rs 自测题；session.rs 练习会话；article.rs 文章模型 / 断句 / 跟打；shortcut.rs 42 动作键位表；wordbook.rs 词条管理；statistics.rs 统计落盘与聚合；timer.rs 计时；i18n.rs 中文文案；rng.rs 可注入随机源 |
 | src/domain/flow/ | mod.rs 内置流程 / 游标 / 相位 / 展示；navigator.rs 推进器与快照恢复；store.rs 自建流程数据结构 |
 | src/store/ | mod.rs 5 份存档的读写、信封、版本、隔离、原子写 |
@@ -119,7 +119,7 @@ src/ 按目录分组（只记职责，不记文件数）：
 
 | 命令 | 行为 | 进入 TUI |
 | --- | --- | --- |
-| tw doctor | 打印版本、数据 / 资源目录、每本词库的实际可练习词数与文件路径、5 份存档大小、主题 id / 名称 / 告警；只读，不取数据目录锁 | 否 |
+| tw doctor | 打印版本、数据 / 资源目录、每本词库的实际可练习词数与文件路径、5 份存档大小、主题 id / 名称 / 告警、音频可用性（`tts::availability` 与 `player::missing_tool`）；只读，不取数据目录锁 | 否 |
 | tw task | 装载存档与词库，用 --seed（缺省 42）生成今日任务，打印词库、进度、新词 / 复习 / 到期数与前 5 个词；取数据目录锁 | 否 |
 | tw import-dict FILE | 校验词条数组 JSON，复制到 home/dicts/en/word/，登记 home/list/word.json；取锁 | 否 |
 | tw export-dict [DICT_ID] [--out FILE] | 按 id / enName（缺省 --dict，再缺省当前学习词库）导出词条数组 JSON；内置词典从存档取词条，普通词库从词条文件补齐；只读，不取锁 | 否 |
@@ -394,8 +394,8 @@ FSRS（fsrs.rs + scheduler.rs）：
 
 ### 7.6 audio / backup / bootstrap / cli
 
-- audio：键音与对错提示音走终端 BEL；单词 / 文章朗读走系统 TTS（Windows 常驻 PowerShell + System.Speech；macOS say；Linux espeak-ng / spd-say）；可选有道发音用系统 curl 下载 mp3 后交外部播放器。被安全软件拦截时本轮静默放弃，不重试。
-- 有道发音的下载 / 播放脚本从环境变量取路径与 URL（`TYPEWORDS_AUDIO_PATH` / `TYPEWORDS_AUDIO_URL`），**不追加在 `-Command` 之后**：Windows PowerShell 会把那里的参数拼进命令文本再解析一次（`$args` 恒为空，URL 里的 `&` 直接 ParserError），`tts` 的音色参数踩过同一个坑。启动前先查解释器、curl 与播放器是否在 PATH 里，缺任何一个或进程起不来都降级回系统 TTS，并写一行运行日志说明缺的是什么。
+- audio：键音与对错提示音走终端 BEL；单词 / 文章朗读走系统 TTS（Windows 常驻 PowerShell + System.Speech；macOS say；Linux espeak-ng，缺了回退 spd-say）；可选有道发音用系统 curl 下载 mp3 后交外部播放器。两条路径共用 `audio::has_program` 做 PATH 预检（只查文件系统、不起进程），缺什么就写一条 `logging::warn` 并放弃本次运行，不重试；系统 TTS 的结论由 `tts::availability` 缓存，`tw doctor` 直接读它。朗读与有道播放的子进程都是即发即忘，Unix 上由 `reap::track` 在下次播放前 `try_wait` 收割（不引入线程），否则退出后会变成僵尸。有道的临时 mp3 落在 `<临时目录>/typewords-tui-audio/`，文件名含单词、音标类型与 PID（跨实例不共享），播完由脚本删除，1 天前的残留会在下次播放前清理。
+- 有道发音的下载 / 播放脚本从环境变量取路径与 URL（`TYPEWORDS_AUDIO_PATH` / `TYPEWORDS_AUDIO_URL`），**不追加在 `-Command` 之后**：Windows PowerShell 会把那里的参数拼进命令文本再解析一次（`$args` 恒为空，URL 里的 `&` 直接 ParserError），`tts` 的音色参数踩过同一个坑。启动前先查解释器、curl 与播放器是否在 PATH 里，缺任何一个或进程起不来都降级回系统 TTS，并写一行运行日志说明缺的是什么；系统 TTS 的三处运行期失败（会话已退出 / 起不来 / 写不进 stdin）与 PATH 预检同样各写一行 warn，口径与这里一致。
 - backup：import-web 解析 BackupData v5，按版本与结构逐项校验；覆盖前复制 .bak，多文件写入失败时回滚；export-web 生成网页版可导入的 JSON。文章断点按来源分流：TUI 导出的带 tuiPracticeData 可往返，网页版自己的三级游标因缺文章 id 而丢弃。
 - bootstrap：FileStore + Catalog + ThemeRegistry 装配；readonly 标记；notices；ensure_study_dict；normalize_study_progress。
 - cli：参数与 6 个子命令的入口；parse_mode 接受英文模式名与中文别名；doctor_to / export_dict_to 便于测试断言输出；export-dict 的导出目标解析（内置词典走存档、普通词库走词条文件）也在这里，因为 domain 不能依赖 store。

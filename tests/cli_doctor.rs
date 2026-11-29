@@ -129,3 +129,30 @@ fn doctor_marks_broken_dicts_and_keeps_going() {
         "单个词库坏掉不该中断 doctor 后面的输出"
     );
 }
+
+/// 音频可用性：朗读没声音时这里是第一处该看的地方，必须打印两个平台分支。
+///
+/// 只断言结构不断言具体值：CI 的 Ubuntu 上通常没装 `espeak-ng` / `ffplay`，
+/// 而 Windows 上 `powershell` 一定在，两者的可用性本来就不同。
+#[test]
+fn doctor_reports_audio_availability() {
+    let fixture = common::Fixture::new();
+    let text = doctor_output(&fixture);
+    assert!(text.contains("音频："), "doctor 应有音频段: {text}");
+    let tts = text
+        .lines()
+        .find(|line| line.contains("系统 TTS:"))
+        .unwrap_or_else(|| panic!("应打印系统 TTS 可用性: {text}"));
+    assert!(
+        tts.contains("可用（") || tts.contains("不可用（"),
+        "系统 TTS 行应给出结论与原因，实际输出: {tts:?}"
+    );
+    let youdao = text
+        .lines()
+        .find(|line| line.contains("有道发音:"))
+        .unwrap_or_else(|| panic!("应打印有道发音可用性: {text}"));
+    assert!(
+        youdao.contains("可用（") || youdao.contains("不可用（"),
+        "有道发音行应给出结论与原因，实际输出: {youdao:?}"
+    );
+}
