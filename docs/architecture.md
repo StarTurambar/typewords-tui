@@ -211,6 +211,8 @@ App 是唯一的状态持有者。输入分两条路径：
 
 7 种弹层：summary、edit、confirm、word_edit、mode_picker、group_picker、collect_picker。正常交互中互斥；渲染顺序固定为 summary → edit → confirm → word_edit → mode_picker → group_picker → collect_picker（后画的在上），打开时给全 buffer 加 DIM 模拟遮罩。
 
+「有没有弹层」只有一份判定：`ui::hit::modal_open`。渲染遮罩、鼠标命中（点穿透到下层页面）与焦点让位三处都读它，新增弹层只改这一处；两份实现时漏改 hit 侧会让点击穿透到下层页面。
+
 不变量：
 
 - 练习中禁止切页：navigate_to 在有 session 时直接返回；练习页只能通过 Ctrl+C 或完成结算离开。
@@ -430,6 +432,7 @@ FSRS（fsrs.rs + scheduler.rs）：
 | --- | --- |
 | 新增非练习按键 / Action | action.rs 加变体并在 apply_action 实现；keymap.rs 映射；需要点击就在对应 targets() 加 Target（**列表行只发 `*Move` / `*Select`，不要发激活**，见 6.2 的鼠标语义）；需要焦点就在 ui/target.rs 加 ContentId 或 shell::nav_targets 注册；补 tests/app_drive.rs、focus_nav.rs、ui_snapshots.rs |
 | 新增页面 | Screen 加变体；**app/screen.rs 的 `Screen::content_kind` 选一个分类**（编译不过就是这里漏了，焦点 / 方向键 / Enter 都从它派生）；ui::render 与 ui/hit 分支；侧栏页面扩展 ui/shell.rs 的 Nav；页面实现 layout + render + targets；补渲染快照与焦点测试 |
+| 新增弹层 | 在 ui/hit.rs 的 `modal_open` 加一条判空（遮罩、点击穿透与焦点让位共用这一份判定）；overlays.rs 加 render + targets；ui/mod.rs 的渲染顺序里插到正确位置；补 tests/overlay_keys.rs 与 ui_matrix.rs 的弹层矩阵 |
 | 新增设置项 | domain/types.rs 的 SettingState 字段与默认值 -> app/mod.rs 的 SETTING_ROWS、EditTarget、number/bool 读写 -> ui/settings.rs 分区与格式化 -> domain/i18n.rs 文案 -> docs/settings.md -> 测试。普通新增字段走默认值 / extra，无需升版本 |
 | 新增内置流程 / 模式 | types.rs 的 WordPracticeMode（编号与上游一致）-> constants.rs 的 PRACTICE_MODE_NAMES -> flow/mod.rs 的 builtin_flow / get_flow_id_for_mode / BUILTIN_FLOW_MODES -> app/mod.rs 的 practice_modes -> cli.rs 的 parse_mode -> i18n -> tests/flow_parity.rs |
 | 新增存档字段 | domain/types.rs（保持 serde 约定）-> store/mod.rs 版本处理 -> docs/persistence.md -> tests/store_roundtrip.rs。旧存档必须能靠 serde(default) 读取 |

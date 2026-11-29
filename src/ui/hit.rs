@@ -9,8 +9,9 @@ pub use super::target::Target;
 
 /// 是否有弹层打开。
 ///
-/// 必须与 `ui::mod` 的 `modal_open` 判定保持一致——漏掉一个弹层，鼠标点击
-/// 就会穿透到下层页面，把弹层里的编辑对象和下层光标搅乱。
+/// 全仓唯一实现：鼠标命中（本文件）、焦点让位（`ui::focus::enabled`）与
+/// 渲染遮罩（`ui::render`）都读它。漏掉一个弹层，鼠标点击就会穿透到下层
+/// 页面，把弹层里的编辑对象和下层光标搅乱；新增弹层时只改这里一处。
 pub(crate) fn modal_open(app: &App) -> bool {
     app.confirm.is_some()
         || app.edit.is_some()

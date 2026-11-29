@@ -87,14 +87,10 @@ pub fn render(app: &App, frame: &mut Frame) {
         focus::paint(frame, rect, &theme);
     }
 
-    let modal_open = app.summary.is_some()
-        || app.edit.is_some()
-        || app.confirm.is_some()
-        || app.word_edit.is_some()
-        || app.mode_picker.is_some()
-        || app.group_picker.is_some()
-        || app.collect_picker.is_some();
-    if modal_open {
+    // 遮罩与「鼠标点击是否穿透」必须是同一个判定：这里直接复用
+    // `hit::modal_open`，不再各自串一遍 7 个 Option——两份实现时新增弹层
+    // 只改一处就会漏，漏在 hit 侧是点击穿透（会改到下层页面的光标）。
+    if hit::modal_open(app) {
         // 无 alpha 的终端里用 DIM 模拟遮罩；弹层自身会在 Clear 后恢复高亮。
         for cell in frame.buffer_mut().content.iter_mut() {
             cell.modifier.insert(Modifier::DIM);
