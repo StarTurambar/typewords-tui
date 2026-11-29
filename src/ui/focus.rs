@@ -54,8 +54,8 @@ pub enum NavOrientation {
 /// 只从 `Screen::content_kind` 派生，不再单独维护一份白名单。注意它问的是
 /// 「焦点」，不是「画不画外壳」：练习页与文章跟打页整屏绘制、单词测试页套
 /// 外壳画侧栏，但三者都不参与焦点导航（分类 `ContentKind::NoPageFocus`）；
-/// 外壳与否见 `ui::hit::is_fullscreen`。新增 `Screen` 变体时分类表会编译
-/// 失败，这里不需要跟着改。
+/// 外壳与否见 `ui::hit::is_fullscreen`（练习 / 跟打中打开的整屏帮助是特例）。
+/// 新增 `Screen` 变体时分类表会编译失败，这里不需要跟着改。
 pub fn supports_focus(screen: Screen) -> bool {
     screen.content_kind() != ContentKind::NoPageFocus
 }

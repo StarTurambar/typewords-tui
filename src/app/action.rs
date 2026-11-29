@@ -669,7 +669,8 @@ impl App {
                 }
             }
             // 主页内容区走几何分带（move_content_focus）；统计页是日历、
-            // 帮助页是滚动正文，都没有「列表光标」这一层；全屏页不参与。
+            // 帮助页是滚动正文，都没有「列表光标」这一层；没有页面焦点的
+            // 页面（练习 / 跟打 / 单词测试）不参与。
             ContentKind::Targets
             | ContentKind::Calendar
             | ContentKind::Scroll
@@ -699,7 +700,7 @@ impl App {
             ContentKind::TwoPane => self.select_article(),
             // 主页内容区由 activate_home_content 执行几何目标上的 Action；
             // 统计页 / 帮助页在 activate_page_selection 里各有自己的 Enter；
-            // 全屏页不参与。
+            // 没有页面焦点的页面不参与。
             ContentKind::Targets
             | ContentKind::Calendar
             | ContentKind::Scroll
@@ -731,7 +732,8 @@ impl App {
                     FocusDir::Left | FocusDir::Right => false,
                 }
             }
-            // 主页内容区走 `move_content_focus` 的几何分带路径；全屏页不参与。
+            // 主页内容区走 `move_content_focus` 的几何分带路径；没有页面焦点
+            // 的页面不参与。
             ContentKind::Targets | ContentKind::NoPageFocus => false,
         }
     }
@@ -885,7 +887,8 @@ impl App {
             ContentKind::Scroll => self.help_back(),
             ContentKind::List(_) | ContentKind::TwoPane => self.activate_selection(),
             // 主页内容区由 activate_home_content 执行几何目标上的 Action；
-            // 全屏页的 Enter 属于键入 / 答题，不走这条路径。
+            // 没有页面焦点的页面（练习 / 跟打 / 单词测试）的 Enter 属于键入 /
+            // 答题，不走这条路径。
             ContentKind::Targets | ContentKind::NoPageFocus => {}
         }
     }
