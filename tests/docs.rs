@@ -643,6 +643,16 @@ fn msrv_is_guarded_by_ci() {
         msrv.1.iter().any(|line| line.trim() == check_line),
         "ci.yml 的 msrv 作业应跑 `{check}`：只编译依赖树不够，测试代码也要能编"
     );
+    assert!(
+        msrv.1.iter().any(|line| line
+            .trim()
+            .starts_with(&format!("name: msrv ({rust_version}"))),
+        "ci.yml 的 msrv 作业显示名应带版本号（msrv ({rust_version})）：升 rust-version 时不能留在旧数字"
+    );
+    assert!(
+        msrv.1.iter().any(|line| line.contains("windows-latest")),
+        "msrv 也要覆盖 Windows：`#[cfg(windows)]` 代码的 MSRV 可编译性同样需要门禁"
+    );
 
     let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
         .expect(".github/workflows/release.yml 应存在");
@@ -656,6 +666,20 @@ fn msrv_is_guarded_by_ci() {
     assert!(
         verify_msrv.1.iter().any(|line| line.trim() == check_line),
         "release.yml 的 MSRV 校验作业应跑 `{check}`"
+    );
+    assert!(
+        verify_msrv
+            .1
+            .iter()
+            .any(|line| line.contains(&format!("verify (msrv {rust_version}"))),
+        "release.yml 的 MSRV 作业显示名应带版本号"
+    );
+    assert!(
+        verify_msrv
+            .1
+            .iter()
+            .any(|line| line.contains("windows-latest")),
+        "release.yml 的 MSRV 作业也应覆盖 Windows"
     );
 }
 
@@ -938,10 +962,11 @@ fn release_notes_come_from_the_changelog() {
 }
 
 /// guard 不能把「changelog.sh 失败」当成「[Unreleased] 已清空」（issue #22 F7）：
-/// 脚本对「小节存在但没有条目」返回 1、对「找不到该小节」返回 3，只看「是否非零」
-/// 会让标题被整个删掉的 CHANGELOG 也能发版；stderr 也不能被丢掉。
+/// 判定逻辑抽在 scripts/check-unreleased.sh 里（tests/changelog_script.rs 直接跑它，
+/// 断言 0 / 1 / 2 / 3 四个结果），guard 只负责调用且不吞 stderr。这里钉住调用点，
+/// 防止有人把分支逻辑抄回 YAML——YAML 里的分支没法被测试覆盖。
 #[test]
-fn release_guard_distinguishes_missing_unreleased_section() {
+fn release_guard_uses_the_check_unreleased_script() {
     let root = repo_root();
     let workflow = fs::read_to_string(root.join(".github/workflows/release.yml"))
         .expect(".github/workflows/release.yml 应存在");
@@ -952,20 +977,31 @@ fn release_guard_distinguishes_missing_unreleased_section() {
         .expect("release.yml 应有 guard 作业");
     let text = guard.1.join("\n");
     assert!(
+        text.contains("scripts/check-unreleased.sh"),
+        "guard 应调用 scripts/check-unreleased.sh：判定逻辑放在可执行脚本里才能被测试覆盖"
+    );
+    assert!(
         !text.contains("2>/dev/null"),
-        "guard 不能吞掉 scripts/changelog.sh 的 stderr：失败原因要留在日志里"
-    );
-    assert!(
-        text.contains("case \"$status\""),
-        "guard 应按 scripts/changelog.sh 的退出码分支处理，而不是只看「是否非零」"
-    );
-    assert!(
-        text.contains("3)"),
-        "guard 应单独处理「找不到 [Unreleased] 小节」（退出码 3），否则标题被删掉也会被当成已清空"
+        "guard 不能吞掉 changelog.sh / check-unreleased.sh 的 stderr：失败原因要留在日志里"
     );
     assert!(
         !text.contains("if bash scripts/changelog.sh unreleased"),
         "guard 不应再靠 `if changelog.sh unreleased; then 还有条目` 的写法：脚本失败会被误判成已清空"
+    );
+
+    let script = fs::read_to_string(root.join("scripts/check-unreleased.sh"))
+        .expect("scripts/check-unreleased.sh 应存在");
+    assert!(
+        script.starts_with("#!/usr/bin/env bash"),
+        "scripts/check-unreleased.sh 应是 bash 脚本"
+    );
+    assert!(
+        script.contains("set -euo pipefail"),
+        "scripts/check-unreleased.sh 应开启 set -euo pipefail"
+    );
+    assert!(
+        script.contains("changelog.sh"),
+        "scripts/check-unreleased.sh 应复用 scripts/changelog.sh 的解析，不要另写一份"
     );
 }
 
@@ -993,6 +1029,13 @@ fn archive_count_comes_from_package_manifests() {
             .iter()
             .any(|line| line.contains("manifest-${{ matrix.target }}.txt")),
         "package 作业应为每个 target 落一份 manifest-<target>.txt"
+    );
+    assert!(
+        package
+            .1
+            .iter()
+            .any(|line| line.contains("dist/manifest-*.txt")),
+        "manifest 必须随 artifact 上传，否则 release 作业一个都收不到"
     );
 
     let release = jobs
