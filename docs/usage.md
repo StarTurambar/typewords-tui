@@ -145,7 +145,7 @@ tw export-dict --out .\backup.json   # 导出当前学习词库；tw export-dict
 ### 崩溃报告
 
 - **位置与文件名**：与日志同目录——默认 `<home>/logs/`，用过 `--log` 就是该文件所在的目录（该目录不可创建时降级到系统临时目录的 `typewords-tui-crash/`）；文件名为 `crash-<YYYYMMDD-HHMMSS>.txt`，同一秒内多次崩溃追加 `-2`、`-3`，不覆盖旧报告。`--no-log` 只关运行日志，崩溃报告仍然生成。
-- **内容**：生成时间、版本、进程号、平台、命令行、当前目录、可执行文件、数据目录、资源目录、日志文件（尚未解析到的显示「（未解析）」/「（未启用）」）、panic 消息与位置、完整回溯、最近 40 行日志，以及反馈提示。回溯用 `std::backtrace::force_capture` 捕获，**不需要**设置 `RUST_BACKTRACE`。
+- **内容**：生成时间、版本、进程号、平台、命令行、当前目录、可执行文件、数据目录、资源目录、日志文件（尚未解析到的显示「（未解析）」/「（未启用）」）、panic 消息与位置、回溯、最近 40 行日志，以及反馈提示。回溯用 `std::backtrace::force_capture` 捕获，**不需要**设置 `RUST_BACKTRACE`；发布包用 `strip = "debuginfo"` 构建，函数名可读，但没有源码行号（要行号请用 debug 构建复现）。
 - **怎么用**：报告写好后路径会打印到 stderr（「程序崩溃，崩溃报告已写入: …」）；提 issue 时把这个 `.txt` 与同目录最近的 `tw-*.log` 一起附上，再写清复现步骤。报告写失败（目录不可写）只会再提示一次，不会递归写第二份。
 - **覆盖范围**：只有 panic 会生成报告；启动期的致命错误（`Error: …`）写进日志与 stderr，不生成 `crash-*.txt`。
 
@@ -430,7 +430,7 @@ tw export-dict --out .\backup.json   # 导出当前学习词库；tw export-dict
 | Linux 运行报 `GLIBC_2.3x not found` | 发行版 glibc 比构建基线（Ubuntu 22.04）旧，`x86_64-unknown-linux-gnu` 包跑不起来 | 改用 `x86_64-unknown-linux-musl` 静态包，不依赖系统 glibc |
 | 解压后没有执行权限（Permission denied） | 解压工具没保留可执行位，或手动复制过二进制 | 执行 `chmod +x tw` 后再运行 |
 | Windows 双击启动窗口一闪而过 | 早期错误或 panic 后进程立刻退出，控制台窗口随之关闭 | 看 `<home>/logs/` 里的日志与 `crash-*.txt`；双击启动本应显示「按回车键退出...」并等待回车，没有停住说明是带参数启动或设置了 `TW_NO_PAUSE` / `CI` |
-| 程序崩溃 | panic（索引越界、断言失败等）会生成崩溃报告 | 打开 `<home>/logs/crash-<时间戳>.txt` 看 panic 消息、位置、完整回溯与最近 40 行日志，连同同目录日志一起附到 issue；`--no-log` 下报告仍会生成 |
+| 程序崩溃 | panic（索引越界、断言失败等）会生成崩溃报告 | 打开 `<home>/logs/crash-<时间戳>.txt` 看 panic 消息、位置、回溯与最近 40 行日志，连同同目录日志一起附到 issue；`--no-log` 下报告仍会生成 |
 
 ### FAQ
 

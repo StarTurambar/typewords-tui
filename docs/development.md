@@ -77,7 +77,7 @@ cargo build --release --locked     # target/release/tw（Windows 为 tw.exe）
 | 清空断点 | `--reset-practice` 同时清 `practice-word.json` 与 `practice-article.json`；只探测可读性、不读内容，损坏的直接删（不隔离），读不出来的保留并提示「未清空」 |
 | 练习页可视化 | `cargo run --locked --example dump -- <mode> [typed] [宽] [高] [big 或 plain]`，`mode` 取 `system` / `free` / `review` / `shuffle` / `identify` / `dictation` / `listen` |
 | 任意页面快照 | `cargo run --locked --example shot -- <screen> [宽] [高] [theme] [--plain]`；screen 取第 6 节表内名称，另有 `edit` / `confirm` 两个弹层快照 |
-| panic 定位 | panic 会自动写 `<日志目录>/crash-<时间戳>.txt`：panic 消息与位置、完整回溯、最近 40 行日志，**不需要** `RUST_BACKTRACE`；TUI 里的 panic 由 `src/app/mod.rs` 的 `install_panic_hook` 先恢复终端与鼠标捕获再转交 `crash` 钩子 |
+| panic 定位 | panic 会自动写 `<日志目录>/crash-<时间戳>.txt`：panic 消息与位置、回溯（发布包保留函数名、不含源码行号）、最近 40 行日志，**不需要** `RUST_BACKTRACE`；TUI 里的 panic 由 `src/app/mod.rs` 的 `install_panic_hook` 先恢复终端与鼠标捕获再转交 `crash` 钩子 |
 | 日志 | 默认开启，`<home>/logs/tw-<日期>.log`；`--log FILE` 换路径、`--no-log` 关闭、`--log-level debug` 连 Toast 的成功 / 提示类与清理记录一起记；本次实际使用的随机种子也在里面（TUI 随机、`tw task` 固定 42），复现随机行为时从这里取 `--seed`；日志与崩溃报告同目录（用过 `--log` 就取它所在的目录），保留 14 / 30 天。写失败只警告一次，不阻断启动 |
 | 手工检查存档 | 5 份存档都是可读 JSON，字段含义与版本策略见 [persistence.md](persistence.md) |
 
