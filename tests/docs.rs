@@ -606,6 +606,59 @@ fn test_matrix_covers_macos_and_musl_compiles_tests() {
     );
 }
 
+/// MSRV 不能只写在 `Cargo.toml` 与文档里（issue #22 F5）：其余作业都用当前 stable，
+/// stable 绿灯证明不了 1.90 还能编译。ci.yml 的 `msrv` 作业必须固定用 `rust-version`
+/// 声明的版本，release.yml 也要在同一个版本上编一遍。
+#[test]
+fn msrv_is_guarded_by_ci() {
+    let root = repo_root();
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml 应存在");
+    let rust_version = cargo
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("rust-version = "))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .expect("Cargo.toml 的 [package] 段应有 rust-version");
+    assert!(
+        !rust_version.is_empty(),
+        "Cargo.toml 的 rust-version 不能为空"
+    );
+
+    let toolchain = format!("dtolnay/rust-toolchain@{rust_version}");
+    let check = "cargo check --locked --all-targets";
+    let check_line = format!("- run: {check}");
+
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .expect(".github/workflows/ci.yml 应存在");
+    let ci_jobs = workflow_jobs(&ci);
+    let msrv = ci_jobs
+        .iter()
+        .find(|(name, _)| name == "msrv")
+        .expect("ci.yml 应有 msrv 作业：没有它，rust-version 声明的 MSRV 永远不被验证");
+    assert!(
+        msrv.1.iter().any(|line| line.contains(&toolchain)),
+        "ci.yml 的 msrv 作业应固定用 {toolchain}（与 Cargo.toml 的 rust-version 一致）"
+    );
+    assert!(
+        msrv.1.iter().any(|line| line.trim() == check_line),
+        "ci.yml 的 msrv 作业应跑 `{check}`：只编译依赖树不够，测试代码也要能编"
+    );
+
+    let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+    let release_jobs = workflow_jobs(&release);
+    let verify_msrv = release_jobs
+        .iter()
+        .find(|(name, lines)| {
+            name.starts_with("verify") && lines.iter().any(|line| line.contains(&toolchain))
+        })
+        .expect("release.yml 的 verify 作业应在声明的 MSRV 上编一遍");
+    assert!(
+        verify_msrv.1.iter().any(|line| line.trim() == check_line),
+        "release.yml 的 MSRV 校验作业应跑 `{check}`"
+    );
+}
+
 /// 从 Cargo.toml 的 [package] 段读取 repository，用于核对 CHANGELOG.md 底部的链接定义。
 fn package_repository(root: &Path) -> String {
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml 应存在");

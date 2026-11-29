@@ -4,7 +4,7 @@ typewords-tui 是 TypeWords 的终端客户端：在终端里选词库、按 FSR
 
 ## 环境要求与终端兼容性
 
-官方发布包覆盖 Windows x86_64（`x86_64-pc-windows-msvc`）、Linux x86_64（`x86_64-unknown-linux-gnu` 与静态链接的 `x86_64-unknown-linux-musl`）、macOS Apple Silicon（`aarch64-apple-darwin`）与 Intel（`x86_64-apple-darwin`），下载、解压与校验见下面「安装与升级 → 下载发布包」。源码同样可在这些平台构建（CI 覆盖 Ubuntu、Windows 与 macOS）：构建需 Rust 1.90+ stable（edition 2024），Windows 另需 MSVC 工具链；运行期不需要 Node.js / WebView，默认离线，唯一联网点是主动把「发音来源」切到「有道发音」后下载 mp3。
+官方发布包覆盖 Windows x86_64（`x86_64-pc-windows-msvc`）、Linux x86_64（`x86_64-unknown-linux-gnu` 与静态链接的 `x86_64-unknown-linux-musl`）、macOS Apple Silicon（`aarch64-apple-darwin`）与 Intel（`x86_64-apple-darwin`），下载、解压与校验见下面「安装与升级 → 下载发布包」。源码同样可在这些平台构建（CI 覆盖 Ubuntu、Windows 与 macOS，并用 1.90 实际校验 MSRV）：构建需 Rust 1.90+ stable（edition 2024），Windows 另需 MSVC 工具链；运行期不需要 Node.js / WebView，默认离线，唯一联网点是主动把「发音来源」切到「有道发音」后下载 mp3。
 
 终端最小 60 × 20；主题按 24-bit RGB 输出（建议 `COLORTERM=truecolor`，低色彩终端用「高对比」）；字体需等宽且支持中文与制表符，Windows 推荐 Windows Terminal；鼠标需终端上报事件，不支持时仍可纯键盘操作。组合键在部分终端或输入法下会被吞掉：常见的是 `Alt+数字`、`Ctrl+方向键`、`Ctrl+Enter`，有的终端还把 `Ctrl+I` / `Ctrl+J` / `Ctrl+M` 与 Tab / 换行 / Enter 视为同一字节，替代方式见「按键参考」；程序正常退出会恢复终端，进程被强制结束时终端可能停在备用屏幕或鼠标捕获状态，重开一个终端即可。
 

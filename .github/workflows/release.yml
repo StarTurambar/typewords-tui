@@ -63,6 +63,20 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
+  # 与 ci.yml 的 msrv 作业同一组命令：tag 提交也要在声明的 MSRV 上编过，
+  # 否则「1.90 可编译」只是发版时的空话。
+  verify-msrv:
+    name: verify (msrv 1.90)
+    needs: guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.90
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: cargo check --locked --all-targets
+
   # 与 ci.yml 的 test 任务同一组命令与矩阵：tag 提交必须在 Ubuntu、Windows 与 macOS 上全绿。
   verify-test:
     name: verify (test, ${{ matrix.os }})
@@ -80,7 +94,7 @@ jobs:
 
   package:
     name: package (${{ matrix.target }})
-    needs: [verify-lint, verify-test]
+    needs: [verify-lint, verify-msrv, verify-test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
