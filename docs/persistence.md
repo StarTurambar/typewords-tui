@@ -288,7 +288,7 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 
 - `Catalog::load` 按 `[assets, home]` 读两个 `list/word.json`：先内置后用户，**同一个 `id` 的用户项替换内置项**（位置保留在首次出现处）；合并后为空报 `词库目录为空`，用户目录解析失败报 `解析词库目录失败: <path>`。
 - 词条文件按相对路径先查 `<home>`、再查 `<assets>`：导入一个与内置文件**同名**的词库（如 `CET4_T.json`）会遮蔽内置文件；写入路径（`Catalog::dict_write_file`）永远落在 `<home>`，内置资源一个字节都不改。
-- 界面上的词数一律以词条为准；目录登记的 `length` 只对「词条文件还没读过」的词库生效。词条编辑 / 删除后 `App::persist_words` 会调 `Catalog::sync_user_catalog_length` 把用户目录的 `length` 改成真实词条数。排序（`o`）不落盘、不重写词条文件，因此也不触发这一步：`words_sort` 不是存档字段，重启恒为「原序」；排序后若再编辑 / 删除词条，写进文件的是**当时的顺序**。
+- 界面上的词数一律以词条为准；目录登记的 `length` 只对「词条文件还没读过」的词库生效。词条编辑 / 删除后 `App::persist_words` 会调 `Catalog::sync_user_catalog_length` 把用户目录的 `length` 改成真实词条数。排序（`o`）不落盘、不重写词条文件，因此也不触发这一步：`words_sort` 不是存档字段，重启恒为「原序」，切走再切回该词典时词表从词条文件重新载入、顺序同样回到文件里的顺序；排序后若再编辑 / 删除词条，写进文件的是**当时的顺序**。
 
 ### 8.4 文章资源
 
