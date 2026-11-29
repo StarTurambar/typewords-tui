@@ -13,11 +13,13 @@
 //! 非 Windows 平台在朗读前先做一次 PATH 预检，缺什么就放弃本次运行的朗读，
 //! 不让用户只听到「没声音」。
 
-#[cfg(not(windows))]
 use std::sync::OnceLock;
 
 #[cfg(not(windows))]
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+
+#[cfg(not(windows))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 朗读一段文本。
 ///
@@ -28,7 +30,14 @@ pub fn speak(text: &str, voice: &str, speed: f64) {
         return;
     }
     #[cfg(windows)]
-    session::speak(text, voice, rate(speed));
+    {
+        // 「PATH 里根本没有 powershell」可以在起会话之前判定；安全软件拦截
+        // 只能在运行期发现，那条路径由 `session::speak_with` 记日志。
+        if availability().is_err() {
+            return;
+        }
+        session::speak(text, voice, rate(speed));
+    }
 
     #[cfg(not(windows))]
     speak_once(text, voice, speed);
@@ -89,13 +98,51 @@ fn speak_once(text: &str, voice: &str, speed: f64) {
     let Ok(program) = availability() else {
         return;
     };
+    speak_once_with(
+        program,
+        text,
+        voice,
+        speed,
+        |mut command| command.spawn(),
+        |message| crate::logging::warn(message),
+    );
+}
+
+/// 朗读一次；`spawn` / `warn` 可注入，测试用它们模拟「程序起不来」。
+///
+/// `UNAVAILABLE` 是进程级的：起不来一次之后本次运行不再重试，避免每个新词
+/// 都失败一次、往日志里重复刷同一条告警。
+#[cfg(not(windows))]
+fn speak_once_with<S, W>(
+    program: &'static str,
+    text: &str,
+    voice: &str,
+    speed: f64,
+    spawn: S,
+    warn: W,
+) where
+    S: FnOnce(Command) -> std::io::Result<Child>,
+    W: Fn(&str),
+{
+    static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+    if UNAVAILABLE.load(Ordering::Relaxed) {
+        return;
+    }
     let mut command = local_command(program, text, voice, speed);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // 不 wait：子进程在后台继续，界面立刻恢复响应
-    let _ = command.spawn();
+    match spawn(command) {
+        Ok(_child) => {}
+        Err(error) => {
+            UNAVAILABLE.store(true, Ordering::Relaxed);
+            warn(&format!(
+                "系统 TTS 不可用：启动 {program} 失败（{error}），本次运行不再尝试朗读"
+            ));
+        }
+    }
 }
 
 /// 非 Windows 的朗读命令：macOS 用 `say`，Linux 用 `espeak-ng` / `spd-say`。
@@ -131,18 +178,33 @@ fn local_command(program: &'static str, text: &str, voice: &str, speed: f64) -> 
     command
 }
 
-/// 非 Windows 的系统 TTS 可用性：`Ok(程序名)` / `Err(原因)`。
+/// 系统 TTS 的可用性：`Ok(程序名)` / `Err(原因)`。
 ///
 /// 探测结果在一次运行里只算一次（PATH 运行期不变），每个新词都重扫一遍没有
-/// 意义。调用方在 `Err` 时直接放弃朗读。
-#[cfg(not(windows))]
+/// 意义。不可用时在这里写一条 warn——否则用户只听到「没声音」，日志里一条
+/// 记录都没有；`tw doctor` 也读这一处结论。
 pub(crate) fn availability() -> Result<&'static str, String> {
     static AVAILABILITY: OnceLock<Result<&'static str, String>> = OnceLock::new();
-    AVAILABILITY.get_or_init(probe_availability).clone()
+    AVAILABILITY
+        .get_or_init(|| {
+            let availability = probe_availability();
+            if let Err(reason) = &availability {
+                crate::logging::warn(format!(
+                    "系统 TTS 不可用：{reason}，本次运行不再朗读（tw doctor 可复检）"
+                ));
+            }
+            availability
+        })
+        .clone()
 }
 
-#[cfg(not(windows))]
 fn probe_availability() -> Result<&'static str, String> {
+    #[cfg(windows)]
+    return if super::has_program("powershell") {
+        Ok("powershell")
+    } else {
+        Err("PATH 里找不到 powershell".to_string())
+    };
     #[cfg(target_os = "macos")]
     return if super::has_program("say") {
         Ok("say")
@@ -152,7 +214,7 @@ fn probe_availability() -> Result<&'static str, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     return select_program(super::has_program)
         .ok_or_else(|| "PATH 里找不到 espeak-ng 与 spd-say".to_string());
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     return Err("当前平台没有系统 TTS".to_string());
 }
 
@@ -196,20 +258,35 @@ mod session {
     static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn speak(text: &str, voice: &str, rate: i32) {
-        speak_with(&SESSION, &UNAVAILABLE, text, voice, rate, Session::start);
+        speak_with(
+            &SESSION,
+            &UNAVAILABLE,
+            text,
+            voice,
+            rate,
+            Session::start,
+            |message| {
+                crate::logging::warn(message);
+            },
+        );
     }
 
-    /// 朗读实现；`start` 可注入，测试用 `cmd /c more` 这种只读 stdin 的桩进程，
-    /// 避免在 `cargo test` 里真的起 PowerShell。
-    pub(super) fn speak_with<F>(
+    /// 朗读实现；`start` / `warn` 可注入，测试用 `cmd /c more` 这种只读 stdin
+    /// 的桩进程，避免在 `cargo test` 里真的起 PowerShell。
+    ///
+    /// 三处失败都写 warn：会话死了、起不来、写不进去。它们此前只置
+    /// `UNAVAILABLE`，用户与维护者都只能看到「没声音」，日志里没有证据。
+    pub(super) fn speak_with<F, W>(
         slot: &Mutex<Option<Session>>,
         unavailable: &AtomicBool,
         text: &str,
         voice: &str,
         rate: i32,
         start: F,
+        warn: W,
     ) where
         F: Fn(&str) -> io::Result<Session>,
+        W: Fn(&str),
     {
         if unavailable.load(Ordering::Relaxed) {
             return;
@@ -221,8 +298,19 @@ mod session {
                 // 进程还活着：音色没变就复用，变了才重建。
                 Ok(None) => existing.voice != voice,
                 // 进程已经没了（多半是被安全软件拦掉）：放弃本次运行。
-                Ok(Some(_)) | Err(_) => {
+                Ok(Some(status)) => {
                     unavailable.store(true, Ordering::Relaxed);
+                    warn(&format!(
+                        "系统 TTS 会话已退出（{status}），多半被安全软件拦了 PowerShell；本次运行不再尝试朗读"
+                    ));
+                    *guard = None;
+                    return;
+                }
+                Err(error) => {
+                    unavailable.store(true, Ordering::Relaxed);
+                    warn(&format!(
+                        "系统 TTS 会话状态检查失败（{error}），本次运行不再尝试朗读"
+                    ));
                     *guard = None;
                     return;
                 }
@@ -231,8 +319,11 @@ mod session {
         if restart {
             match start(voice) {
                 Ok(session) => *guard = Some(session),
-                Err(_) => {
+                Err(error) => {
                     unavailable.store(true, Ordering::Relaxed);
+                    warn(&format!(
+                        "系统 TTS 不可用：启动常驻 PowerShell 会话失败（{error}），多半被安全软件拦截；本次运行不再尝试朗读"
+                    ));
                     return;
                 }
             }
@@ -242,8 +333,11 @@ mod session {
         };
         let mut line = protocol_line(rate, text);
         line.push('\n');
-        if session.stdin.write_all(line.as_bytes()).is_err() {
+        if let Err(error) = session.stdin.write_all(line.as_bytes()) {
             unavailable.store(true, Ordering::Relaxed);
+            warn(&format!(
+                "系统 TTS 会话写入失败（{error}），本次运行不再尝试朗读"
+            ));
             *guard = None;
         }
     }
@@ -421,6 +515,46 @@ mod tests {
         );
     }
 
+    /// 起不来时只警告一次、且不再重试：否则每个新词都会失败一次并刷同一条日志。
+    ///
+    /// 这个用例会把进程级的 `UNAVAILABLE` 置位，因此它是唯一调用
+    /// `speak_once_with` 的用例。
+    #[cfg(not(windows))]
+    #[test]
+    fn a_failed_spawn_is_warned_once_and_stops_retrying() {
+        let spawns = std::cell::Cell::new(0usize);
+        let warnings = std::cell::RefCell::new(Vec::new());
+        speak_once_with(
+            "espeak-ng",
+            "hello",
+            "en",
+            1.0,
+            |_command| {
+                spawns.set(spawns.get() + 1);
+                Err(std::io::Error::other("找不到程序"))
+            },
+            |message| warnings.borrow_mut().push(message.to_string()),
+        );
+        speak_once_with(
+            "espeak-ng",
+            "world",
+            "en",
+            1.0,
+            |_command| {
+                spawns.set(spawns.get() + 1);
+                Err(std::io::Error::other("找不到程序"))
+            },
+            |_| {},
+        );
+        assert_eq!(spawns.get(), 1, "失败一次后本次运行不该再试");
+        assert_eq!(warnings.borrow().len(), 1, "只应告警一次");
+        assert!(
+            warnings.borrow()[0].contains("espeak-ng"),
+            "告警应点明是哪个程序起不来: {:?}",
+            warnings.borrow()
+        );
+    }
+
     #[cfg(windows)]
     fn stub_command() -> std::process::Command {
         // 只读 stdin、不输出的进程，充当常驻会话的替身。
@@ -443,14 +577,52 @@ mod tests {
             starts.set(starts.get() + 1);
             session::Session::from_command(stub_command(), voice)
         };
-        session::speak_with(&slot, &unavailable, "first", "voice", 0, start);
-        session::speak_with(&slot, &unavailable, "second", "voice", 0, start);
+        session::speak_with(&slot, &unavailable, "first", "voice", 0, start, |_| {});
+        session::speak_with(&slot, &unavailable, "second", "voice", 0, start, |_| {});
         assert_eq!(starts.get(), 1, "同一个音色只应启动一次进程");
         let mut guard = slot.lock().expect("测试内锁");
         let session = guard.as_mut().expect("会话应存在");
         assert!(
             session.child.try_wait().expect("try_wait").is_none(),
             "桩进程应还活着"
+        );
+    }
+
+    /// 会话被安全软件杀掉后，下一次朗读要留下一条 warn 并放弃本次运行。
+    #[cfg(windows)]
+    #[test]
+    fn a_dead_session_is_reported_once() {
+        use std::cell::{Cell, RefCell};
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let slot = Mutex::new(None);
+        let unavailable = AtomicBool::new(false);
+        let starts = Cell::new(0usize);
+        let warnings: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let start = |voice: &str| {
+            starts.set(starts.get() + 1);
+            session::Session::from_command(stub_command(), voice)
+        };
+        let warn = |message: &str| warnings.borrow_mut().push(message.to_string());
+        session::speak_with(&slot, &unavailable, "first", "voice", 0, start, warn);
+        {
+            let mut guard = slot.lock().expect("测试内锁");
+            let session = guard.as_mut().expect("会话应存在");
+            session.child.kill().expect("应能结束桩进程");
+            session.child.wait().expect("应能回收桩进程");
+        }
+        session::speak_with(&slot, &unavailable, "second", "voice", 0, start, warn);
+
+        assert!(
+            unavailable.load(Ordering::Relaxed),
+            "会话死掉后应放弃本次运行"
+        );
+        assert_eq!(warnings.borrow().len(), 1, "应留下一条可定位的告警");
+        assert!(
+            warnings.borrow()[0].contains("安全软件"),
+            "告警应提示多半被安全软件拦了: {:?}",
+            warnings.borrow()
         );
     }
 
@@ -468,8 +640,8 @@ mod tests {
             starts.set(starts.get() + 1);
             session::Session::from_command(stub_command(), voice)
         };
-        session::speak_with(&slot, &unavailable, "first", "voice-a", 0, start);
-        session::speak_with(&slot, &unavailable, "second", "voice-b", 0, start);
+        session::speak_with(&slot, &unavailable, "first", "voice-a", 0, start, |_| {});
+        session::speak_with(&slot, &unavailable, "second", "voice-b", 0, start, |_| {});
         assert_eq!(starts.get(), 2, "换音色需要重建会话");
     }
 }
