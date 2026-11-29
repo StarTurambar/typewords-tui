@@ -226,23 +226,33 @@ impl ThemeRegistry {
     }
 
     /// 解析主题；`auto` 映射到深色。返回 (spec, 是否发生回退)。
+    ///
+    /// 主题 id 存的就是小写（内置与用户主题都按小写登记），所以先按原样查
+    /// 一次，命中就不必为每次渲染复制一份小写串；只有手改 `setting.json`
+    /// 写成大写 / 混合大小写时才走那条慢路径。
     pub fn resolve(&self, id: &str) -> (&ThemeSpec, bool) {
-        let normalized = id.trim().to_ascii_lowercase();
-        let key = match normalized.as_str() {
-            "" | "auto" => DEFAULT_THEME_ID,
-            other => other,
-        };
-        if let Some(spec) = self.specs.get(key) {
-            return (spec, false);
+        let trimmed = id.trim();
+        let hit = self.lookup(trimmed).or_else(|| {
+            let lowered = trimmed.to_ascii_lowercase();
+            self.lookup(&lowered)
+        });
+        match hit {
+            Some(spec) => (spec, false),
+            None => (
+                self.specs
+                    .get(DEFAULT_THEME_ID)
+                    .expect("内置默认主题必须存在"),
+                !trimmed.is_empty(),
+            ),
         }
-        let fallback = self
-            .specs
-            .get(DEFAULT_THEME_ID)
-            .expect("内置默认主题必须存在");
-        (
-            fallback,
-            !normalized.is_empty() && normalized != DEFAULT_THEME_ID,
-        )
+    }
+
+    /// 按（已去空白的）id 查主题；空串与 `auto` 都落到默认主题。
+    fn lookup(&self, id: &str) -> Option<&ThemeSpec> {
+        match id {
+            "" | "auto" => self.specs.get(DEFAULT_THEME_ID),
+            other => self.specs.get(other),
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&ThemeSpec> {
