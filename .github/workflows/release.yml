@@ -2,13 +2,18 @@ name: Release
 
 # 发布链路只由 v* tag 触发，但「推 tag」不再等于「发版」：
 #   guard（tag、Cargo.toml 版本与 CHANGELOG.md 的版本小节一致）
-#   → verify（fmt + clippy + Ubuntu / Windows 测试，命令与 ci.yml 完全一致）
+#   → verify（fmt / MSRV / clippy / 测试，作业与矩阵都与 ci.yml 一致）
 #   → package（五平台归档 + 冒烟）
 #   → release（校验和聚合 + 发布）
 # verify 任何一项红灯，package 与 release 都不会启动：发布产物的提交本身必须全绿。
+#
+# 手动 workflow_dispatch 是 dry-run：guard / verify / package 照跑（tag 一致性检查跳过，
+# 版本取 Cargo.toml），release 不启动——没有 tag 可发。改这个文件之后先手动跑一次，
+# 别等下次发版才发现 YAML 或打包逻辑写坏了。
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,7 +29,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # dry-run（workflow_dispatch）时没有 tag，这条检查没有意义。
       - name: Check tag matches Cargo.toml
+        if: github.event_name == 'push'
         shell: bash
         run: |
           set -euo pipefail
@@ -39,33 +46,27 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          # 发布说明只有一个来源：CHANGELOG.md 里该版本的小节。没有小节、或小节里没有条目，直接失败。
-          echo "== ${GITHUB_REF_NAME} 的变更日志（来自 CHANGELOG.md）=="
-          bash scripts/changelog.sh "$version"
-          # 发版提交上 [Unreleased] 必须已经清空：还有未归档条目，说明这些改动没被写进任何版本小节。
-          if bash scripts/changelog.sh unreleased > /tmp/unreleased.md 2>/dev/null; then
-            echo "CHANGELOG.md 的 [Unreleased] 下还有未归档条目，发版前应整段移到「## [$version] - 日期」下：" >&2
-            cat /tmp/unreleased.md >&2
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -n 1)
+            echo "dry-run（$GITHUB_REF_NAME）：按 Cargo.toml 的 version $version 校验变更日志"
           fi
+          # 发布说明只有一个来源：CHANGELOG.md 里该版本的小节。没有小节、或小节里没有条目，直接失败。
+          echo "== v$version 的变更日志（来自 CHANGELOG.md）=="
+          bash scripts/changelog.sh "$version"
+      # 发版提交上 [Unreleased] 必须已经清空。判定逻辑放在 scripts/check-unreleased.sh：
+      # changelog.sh 对「小节不存在」也返回 1，只看「是否非零」会把标题被删掉当成已清空，
+      # 而 YAML 里的分支没法被测试覆盖——脚本化之后 tests/changelog_script.rs 直接跑它。
+      # dry-run 时 [Unreleased] 本来就有未归档条目（还没到发版提交），跳过这条。
+      - name: Check [Unreleased] is cleared
+        if: github.event_name == 'push'
+        shell: bash
+        run: bash scripts/check-unreleased.sh
 
-  # 与 ci.yml 的 fmt / clippy 同一组命令；改 ci.yml 时这里要跟着改，tests/docs.rs 会校验两边一致。
+  # 与 ci.yml 的 fmt / clippy 同一组命令与矩阵；改 ci.yml 时这里要跟着改，tests/docs.rs 会校验两边一致。
+  # clippy 也要在 Windows 上跑：tag 可以指向任意提交，只在 Ubuntu 上 lint 等于让
+  # `#[cfg(windows)]` 代码在发版前没有任何门禁。
   verify-lint:
-    name: verify (fmt + clippy)
-    needs: guard
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-
-  # 与 ci.yml 的 test 任务同一组命令与矩阵：tag 提交必须在 Ubuntu 与 Windows 上全绿。
-  verify-test:
-    name: verify (test, ${{ matrix.os }})
+    name: verify (fmt + clippy, ${{ matrix.os }})
     needs: guard
     strategy:
       fail-fast: false
@@ -75,12 +76,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
+  # 与 ci.yml 的 msrv 作业同一组命令：tag 提交也要在声明的 MSRV 上编过，
+  # 否则「1.90 可编译」只是发版时的空话。
+  verify-msrv:
+    name: verify (msrv 1.90, ${{ matrix.os }})
+    needs: guard
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.90
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: cargo check --locked --all-targets
+
+  # 与 ci.yml 的 test 任务同一组命令与矩阵：tag 提交必须在 Ubuntu、Windows 与 macOS 上全绿。
+  verify-test:
+    name: verify (test, ${{ matrix.os }})
+    needs: guard
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
 
   package:
     name: package (${{ matrix.target }})
-    needs: [verify-lint, verify-test]
+    needs: [verify-lint, verify-msrv, verify-test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -117,6 +154,11 @@ jobs:
         if: matrix.packager == 'bash'
         shell: bash
         run: bash scripts/package.sh --target ${{ matrix.target }}
+      # 归档数的单一来源：每个 target 在打包成功后落一份 manifest，release 作业按它核对
+      # 归档，不再 grep workflow 自身的缩进（改 matrix 写法或缩进都会让那种断言失真）。
+      - name: Record packaged target
+        shell: bash
+        run: echo '${{ matrix.target }}' > "dist/manifest-${{ matrix.target }}.txt"
       # 冒烟直接解压归档再跑：同时验证「归档能解、二进制是同版本、assets 与可执行文件同级」
       - name: Smoke test packaged archive (Windows)
         if: runner.os == 'Windows'
@@ -130,7 +172,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '解压归档失败' }
           $exe = Get-ChildItem (Join-Path $dir '*/tw.exe') | Select-Object -First 1 -ExpandProperty FullName
           if (-not $exe) { throw '归档里没有 tw.exe' }
-          $version = '${{ github.ref_name }}'.TrimStart('v')
+          # 版本取 Cargo.toml：dry-run（workflow_dispatch）时 ref 是分支名，不能拿它当版本。
+          $manifest = Get-Content 'Cargo.toml' -Raw
+          $version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $version) { throw '无法从 Cargo.toml 读取 version' }
           $out = & $exe --version
           Write-Host "smoke: $out"
           if ($out -notmatch [regex]::Escape($version)) { throw "版本不符：$out（期望 $version）" }
@@ -150,23 +195,35 @@ jobs:
           echo "smoke: $exe"
           file "$exe" || true
           "$exe" --version
-          "$exe" --version | grep -F "${GITHUB_REF_NAME#v}"
+          # 版本取 Cargo.toml：dry-run 时 ref 是分支名，不能拿它当版本。
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          "$exe" --version | grep -F "$version"
           "$exe" doctor --home "$(mktemp -d)" > "$dir/doctor.txt"
           if ! grep -F 'CET-4' "$dir/doctor.txt"; then
             cat "$dir/doctor.txt" >&2
             exit 1
           fi
+      # musl 此前只打包 + 冒烟，测试代码从没在这个目标下编译过。这里只编译不运行，
+      # 让静态链接目标上的 cfg / 依赖差异至少在 tag 提交上暴露出来（musl 下跑测试还要处理
+      # 静态二进制与测试框架的差异，收益不如「能编译」这一条）。
+      - name: Compile tests for musl (no run)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        run: cargo test --locked --target x86_64-unknown-linux-musl --no-run
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
+            dist/manifest-*.txt
           if-no-files-found: error
           compression-level: 0
 
   release:
     name: publish
+    # dry-run（workflow_dispatch）没有 tag 可发，只跑到 package 为止。
+    if: github.event_name == 'push'
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -183,12 +240,28 @@ jobs:
           set -euo pipefail
           cd dist
           ls -l
-          # 归档数必须与 release.yml 的 matrix 一致：缺包（命名漂移、只产 tar.gz 没产 .sha256）时直接失败。
+          # 归档数由 package 作业各自落下的 manifest-<target>.txt 决定：单一来源就是 release.yml
+          # 的 matrix，不再 grep workflow 自身的缩进（改 include 列表的写法或缩进会让那种断言
+          # 数成 0 或错值）。缺包（命名漂移、只产 tar.gz 没产 .sha256）时同样直接失败：
           # `if-no-files-found` 只在完全没匹配到文件时报错，兜不住「少了其中一个平台」。
-          expected=$(grep -c '^          - target: ' ../.github/workflows/release.yml)
+          expected=0
+          for manifest in manifest-*.txt; do
+            [ -e "$manifest" ] || continue
+            target="${manifest#manifest-}"
+            target="${target%.txt}"
+            if ! compgen -G "*-$target.tar.gz" > /dev/null; then
+              echo "缺少 $target 的归档（manifest: $manifest）" >&2
+              exit 1
+            fi
+            expected=$((expected + 1))
+          done
+          if [ "$expected" -eq 0 ]; then
+            echo "没有收到任何 manifest-<target>.txt：package 作业应为每个 target 落一份" >&2
+            exit 1
+          fi
           actual=$(ls -1 *.tar.gz | wc -l)
           if [ "$actual" -ne "$expected" ]; then
-            echo "期望 $expected 个归档（见 release.yml 的 matrix），实际 $actual 个：$(ls -1)" >&2
+            echo "期望 $expected 个归档（见 dist/manifest-*.txt），实际 $actual 个：$(ls -1)" >&2
             exit 1
           fi
           for archive in *.tar.gz; do

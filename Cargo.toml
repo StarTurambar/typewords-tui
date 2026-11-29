@@ -37,7 +37,10 @@ unicode-width = "0.2"
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = "1"
 
+# strip = "debuginfo" 而不是 true：true 会把符号表一起剥掉，发布包里的崩溃报告
+# 只剩地址；这里保留符号表（函数名可读），只去掉调试信息（行号 / 局部变量仍需
+# debug 构建复现）。见 docs/architecture.md 的「已知限制」与 docs/development.md 第 5 节。
 [profile.release]
 opt-level = 3
 lto = "thin"
-strip = true
+strip = "debuginfo"

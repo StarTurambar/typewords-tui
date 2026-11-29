@@ -22,6 +22,25 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  # MSRV 由 CI 守护：`rust-version` 只约束本程序，不约束依赖的 MSRV，而其余作业都用当前
+  # stable——stable 绿灯证明不了 1.90 还能编译，依赖一次 minor 升级就可能把最低版本顶到
+  # 1.91+。这里固定用 `Cargo.toml` 声明的版本；改 `rust-version` 时同步这个 tag，
+  # tests/docs.rs 的 msrv_is_guarded_by_ci 会校验两边一致。
+  msrv:
+    name: msrv (1.90, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.90
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: cargo check --locked --all-targets
+
   # clippy 也跑 Windows：`#[cfg(windows)]` 的代码在 Linux 上根本不参与编译，
   # 只在 Ubuntu 上跑 clippy 等于让 Windows 专属分支无门禁。
   clippy:
@@ -38,11 +57,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
 
+  # 测试也跑 macOS：`say` 参数、quarantine 属性、~/Library 数据目录这些只在
+  # macOS 上存在的路径，此前只靠发版 tag 的 arm64 冒烟兜底，回归要到用户手里才发现。
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

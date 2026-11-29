@@ -560,6 +560,129 @@ fn release_runs_the_ci_suite_before_packaging() {
     );
 }
 
+/// 跨平台盲区（issue #22 X-5）：macOS 此前只在发版 tag 的 package 里被编译 + 冒烟，
+/// musl 只打包不编译测试代码。这里钉住两边：测试矩阵必须有 macOS，musl 目标要编译测试。
+#[test]
+fn test_matrix_covers_macos_and_musl_compiles_tests() {
+    let root = repo_root();
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .expect(".github/workflows/ci.yml 应存在");
+    let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+
+    let ci_jobs = workflow_jobs(&ci);
+    let ci_test = ci_jobs
+        .iter()
+        .find(|(name, _)| name == "test")
+        .expect("ci.yml 应有 test 作业");
+    assert!(
+        ci_test.1.iter().any(|line| line.contains("macos-latest")),
+        "ci.yml 的 test 矩阵应包含 macos-latest：macOS 专属代码与数据目录行为需要真机测试"
+    );
+
+    let release_jobs = workflow_jobs(&release);
+    let verify_test = release_jobs
+        .iter()
+        .find(|(name, _)| name == "verify-test")
+        .expect("release.yml 应有 verify-test 作业");
+    assert!(
+        verify_test
+            .1
+            .iter()
+            .any(|line| line.contains("macos-latest")),
+        "release.yml 的 verify-test 矩阵应与 ci.yml 一样包含 macos-latest"
+    );
+
+    let package = release_jobs
+        .iter()
+        .find(|(name, _)| name == "package")
+        .expect("release.yml 应有 package 作业");
+    assert!(
+        package
+            .1
+            .iter()
+            .any(|line| line.contains("--target x86_64-unknown-linux-musl --no-run")),
+        "musl 目标应编译一遍测试代码（cargo test --no-run），否则测试代码从未在静态目标下编译过"
+    );
+}
+
+/// MSRV 不能只写在 `Cargo.toml` 与文档里（issue #22 F5）：其余作业都用当前 stable，
+/// stable 绿灯证明不了 1.90 还能编译。ci.yml 的 `msrv` 作业必须固定用 `rust-version`
+/// 声明的版本，release.yml 也要在同一个版本上编一遍。
+#[test]
+fn msrv_is_guarded_by_ci() {
+    let root = repo_root();
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml 应存在");
+    let rust_version = cargo
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("rust-version = "))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .expect("Cargo.toml 的 [package] 段应有 rust-version");
+    assert!(
+        !rust_version.is_empty(),
+        "Cargo.toml 的 rust-version 不能为空"
+    );
+
+    let toolchain = format!("dtolnay/rust-toolchain@{rust_version}");
+    let check = "cargo check --locked --all-targets";
+    let check_line = format!("- run: {check}");
+
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .expect(".github/workflows/ci.yml 应存在");
+    let ci_jobs = workflow_jobs(&ci);
+    let msrv = ci_jobs
+        .iter()
+        .find(|(name, _)| name == "msrv")
+        .expect("ci.yml 应有 msrv 作业：没有它，rust-version 声明的 MSRV 永远不被验证");
+    assert!(
+        msrv.1.iter().any(|line| line.contains(&toolchain)),
+        "ci.yml 的 msrv 作业应固定用 {toolchain}（与 Cargo.toml 的 rust-version 一致）"
+    );
+    assert!(
+        msrv.1.iter().any(|line| line.trim() == check_line),
+        "ci.yml 的 msrv 作业应跑 `{check}`：只编译依赖树不够，测试代码也要能编"
+    );
+    assert!(
+        msrv.1.iter().any(|line| line
+            .trim()
+            .starts_with(&format!("name: msrv ({rust_version}"))),
+        "ci.yml 的 msrv 作业显示名应带版本号（msrv ({rust_version})）：升 rust-version 时不能留在旧数字"
+    );
+    assert!(
+        msrv.1.iter().any(|line| line.contains("windows-latest")),
+        "msrv 也要覆盖 Windows：`#[cfg(windows)]` 代码的 MSRV 可编译性同样需要门禁"
+    );
+
+    let release = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+    let release_jobs = workflow_jobs(&release);
+    let verify_msrv = release_jobs
+        .iter()
+        .find(|(name, lines)| {
+            name.starts_with("verify") && lines.iter().any(|line| line.contains(&toolchain))
+        })
+        .expect("release.yml 的 verify 作业应在声明的 MSRV 上编一遍");
+    assert!(
+        verify_msrv.1.iter().any(|line| line.trim() == check_line),
+        "release.yml 的 MSRV 校验作业应跑 `{check}`"
+    );
+    assert!(
+        verify_msrv
+            .1
+            .iter()
+            .any(|line| line.contains(&format!("verify (msrv {rust_version}"))),
+        "release.yml 的 MSRV 作业显示名应带版本号"
+    );
+    assert!(
+        verify_msrv
+            .1
+            .iter()
+            .any(|line| line.contains("windows-latest")),
+        "release.yml 的 MSRV 作业也应覆盖 Windows"
+    );
+}
+
 /// 从 Cargo.toml 的 [package] 段读取 repository，用于核对 CHANGELOG.md 底部的链接定义。
 fn package_repository(root: &Path) -> String {
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml 应存在");
@@ -836,6 +959,107 @@ fn release_notes_come_from_the_changelog() {
             ".github/release-notes/README.md 应指向 CHANGELOG.md"
         );
     }
+}
+
+/// guard 不能把「changelog.sh 失败」当成「[Unreleased] 已清空」（issue #22 F7）：
+/// 判定逻辑抽在 scripts/check-unreleased.sh 里（tests/changelog_script.rs 直接跑它，
+/// 断言 0 / 1 / 2 / 3 四个结果），guard 只负责调用且不吞 stderr。这里钉住调用点，
+/// 防止有人把分支逻辑抄回 YAML——YAML 里的分支没法被测试覆盖。
+#[test]
+fn release_guard_uses_the_check_unreleased_script() {
+    let root = repo_root();
+    let workflow = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+    let jobs = workflow_jobs(&workflow);
+    let guard = jobs
+        .iter()
+        .find(|(name, _)| name == "guard")
+        .expect("release.yml 应有 guard 作业");
+    let text = guard.1.join("\n");
+    assert!(
+        guard
+            .1
+            .iter()
+            .any(|line| line.trim() == "run: bash scripts/check-unreleased.sh"),
+        "guard 应真正执行 scripts/check-unreleased.sh（注释里出现不算）：判定逻辑放在可执行脚本里才能被测试覆盖"
+    );
+    assert!(
+        !text.contains("continue-on-error") && !text.contains("|| true"),
+        "guard 不能把判定失败吞掉（continue-on-error / || true）"
+    );
+    assert!(
+        !text.contains("2>/dev/null"),
+        "guard 不能吞掉 changelog.sh / check-unreleased.sh 的 stderr：失败原因要留在日志里"
+    );
+    assert!(
+        !text.contains("if bash scripts/changelog.sh unreleased"),
+        "guard 不应再靠 `if changelog.sh unreleased; then 还有条目` 的写法：脚本失败会被误判成已清空"
+    );
+
+    let script = fs::read_to_string(root.join("scripts/check-unreleased.sh"))
+        .expect("scripts/check-unreleased.sh 应存在");
+    assert!(
+        script.starts_with("#!/usr/bin/env bash"),
+        "scripts/check-unreleased.sh 应是 bash 脚本"
+    );
+    assert!(
+        script.contains("set -euo pipefail"),
+        "scripts/check-unreleased.sh 应开启 set -euo pipefail"
+    );
+    assert!(
+        script.contains("changelog.sh"),
+        "scripts/check-unreleased.sh 应复用 scripts/changelog.sh 的解析，不要另写一份"
+    );
+}
+
+/// 归档数断言不能 grep workflow 自身的缩进（issue #22 F8）：matrix 的写法或缩进一变，
+/// `grep -c '^          - target: '` 就数成 0 或错值。现在由 package 作业为每个 target
+/// 落一份 manifest，release 作业按 manifest 核对归档。
+#[test]
+fn archive_count_comes_from_package_manifests() {
+    let root = repo_root();
+    let workflow = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+    assert!(
+        !workflow.contains("grep -c '^          - target: '"),
+        "release.yml 不应再 grep 自身缩进来数矩阵条目：缩进或写法一变断言就失真"
+    );
+
+    let jobs = workflow_jobs(&workflow);
+    let package = jobs
+        .iter()
+        .find(|(name, _)| name == "package")
+        .expect("release.yml 应有 package 作业");
+    assert!(
+        package
+            .1
+            .iter()
+            .any(|line| line.contains("manifest-${{ matrix.target }}.txt")),
+        "package 作业应为每个 target 落一份 manifest-<target>.txt"
+    );
+    assert!(
+        package
+            .1
+            .iter()
+            .any(|line| line.contains("dist/manifest-*.txt")),
+        "manifest 必须随 artifact 上传，否则 release 作业一个都收不到"
+    );
+
+    let release = jobs
+        .iter()
+        .find(|(name, _)| name == "release")
+        .expect("release.yml 应有 release 作业");
+    assert!(
+        release.1.iter().any(|line| line.contains("manifest-*.txt")),
+        "release 作业应按 dist/manifest-*.txt 核对归档数"
+    );
+    assert!(
+        !release
+            .1
+            .iter()
+            .any(|line| line.contains("../.github/workflows/release.yml")),
+        "release 作业不应再读 workflow 自身来数构建目标"
+    );
 }
 
 /// 锚点计算的单元测试。

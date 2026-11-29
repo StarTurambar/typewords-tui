@@ -25,7 +25,7 @@ typewords-tui 是上游 [TypeWords](https://github.com/zyronon/TypeWords)（Nuxt
 硬约束：
 
 - 终端最小 60 × 20；宽度 < 100 切窄屏顶栏，>= 120 侧栏 26 列，否则 24 列。
-- Windows 是主要发布平台；CI 在 Ubuntu 与 Windows 上跑测试，macOS 未持续验证。
+- Windows 是主要发布平台；CI 在 Ubuntu、Windows 与 macOS 上跑测试（macOS 只做自动化测试与打包冒烟，没有人工验收）。
 - 运行时不依赖 Node.js / WebView / 网络；词库与文章资源随发布包分发。
 - 发布包中 assets/ 必须与可执行文件同级，或用 --assets 指定。
 
@@ -33,7 +33,7 @@ typewords-tui 是上游 [TypeWords](https://github.com/zyronon/TypeWords)（Nuxt
 
 | 依赖 | 版本 | 用途 |
 | --- | --- | --- |
-| Rust（edition 2024，MSRV 1.90） | — | 程序与测试语言；release 使用 opt-level = 3、thin LTO、strip |
+| Rust（edition 2024，MSRV 1.90） | — | 程序与测试语言；release 使用 opt-level = 3、thin LTO、`strip = "debuginfo"`（保留符号表、去掉调试信息） |
 | ratatui | 0.30.2 | 终端布局、组件与渲染；事件层复用其转出的 crossterm |
 | serde / serde_json | 1 | 存档、词库、主题 JSON；未知字段保留 |
 | chrono | 0.4 | 本地自然日、跨天时间片（带 serde） |
@@ -104,9 +104,9 @@ src/ 按目录分组（只记职责，不记文件数）：
 - tests/：集成测试与 common/mod.rs（Fixture：临时 home + 12 词 toy 词库，默认 --seed 42）。
 - examples/：dump.rs（练习页转纯文本，覆盖 7 个内置流程模式）；shot.rs（任意页面渲染成 JSON 快照）。
 - tools/render-snapshot.py（JSON → PNG，需 Pillow，仅维护者用）。
-- scripts/sync-assets.mjs（同步上游词库 / 文章）、scripts/package.ps1 与 scripts/package.sh（本地打包，分别用于 Windows 与 Linux / macOS）、scripts/changelog.sh（从根目录 `CHANGELOG.md` 取某版本的发布说明，发布 workflow 与本地预览共用）。
+- scripts/sync-assets.mjs（同步上游词库 / 文章）、scripts/package.ps1 与 scripts/package.sh（本地打包，分别用于 Windows 与 Linux / macOS）、scripts/changelog.sh（从根目录 `CHANGELOG.md` 取某版本的发布说明，发布 workflow 与本地预览共用）、scripts/check-unreleased.sh（发版前判定 `[Unreleased]` 是否已清空，区分「小节不存在」与「已清空」，guard 调用）。
 - assets/：list/word.json、list/article.json、dicts/en/word/CET4_T.json（2607 词）、dicts/en/article/NCE_1.json（5 篇）。
-- .github/workflows/ci.yml（fmt / clippy / Ubuntu + Windows 测试）、release.yml（`v*` tag 触发：先 `guard` 校验 tag、版本与 `CHANGELOG.md` 里该版本的小节、`verify` 跑与 ci.yml 同一套 fmt / clippy / 测试，全绿后才打五平台 tar.gz 并发布：Windows x86_64、Linux x86_64 gnu + musl、macOS arm64 与 x86_64；发布说明由 `scripts/changelog.sh` 从 `CHANGELOG.md` 提取）。
+- .github/workflows/ci.yml（fmt / MSRV 1.90（Ubuntu + Windows）/ clippy（Ubuntu + Windows）/ 测试（Ubuntu + Windows + macOS））、release.yml（`v*` tag 或手动 dry-run 触发：先 `guard` 校验 tag、版本与 `CHANGELOG.md` 里该版本的小节、`verify` 跑与 ci.yml 同一套 fmt / MSRV / clippy / 测试，全绿后才打五平台 tar.gz 并发布：Windows x86_64、Linux x86_64 gnu + musl、macOS arm64 与 x86_64；发布说明由 `scripts/changelog.sh` 从 `CHANGELOG.md` 提取）。
 
 ## 5. 进程生命周期
 
@@ -453,7 +453,7 @@ FSRS（fsrs.rs + scheduler.rs）：
 | 无存档迁移框架 | 旧版本缺字段靠 serde(default)，版本号高于支持版本时只读 |
 | 日志是纯文本 | 只有「时间戳 级别 消息」单行文本，没有结构化字段（JSON）与字段级检索；级别过滤在写入端，没有远程上报、轮转压缩或按大小切分 |
 | 日志文件按启动日期命名 | 文件名在 init 时确定，跨零点的长会话继续写同一个文件；保留清理只在启动时（写崩溃报告时另清一次报告） |
-| 回溯可能不完整 | release 构建带 strip，崩溃报告里的符号名可能只剩地址；要读带符号的回溯就用 debug 构建复现 |
+| 回溯没有源码行号 | release 构建用 `strip = "debuginfo"`：符号表保留（函数名可读），调试信息被去掉，所以回溯里没有源码行号与局部变量；Windows 发布包不带 PDB，符号可能只剩地址。要带行号的完整回溯就用 debug 构建复现 |
 | 崩溃报告只覆盖 panic | 启动期 anyhow 致命错误只进日志与 stderr（report_fatal_error），不生成 crash-*.txt；被强制结束等非 panic 退出没有任何报告 |
 
 ## 11. 文档地图
