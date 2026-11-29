@@ -969,6 +969,49 @@ fn release_guard_distinguishes_missing_unreleased_section() {
     );
 }
 
+/// 归档数断言不能 grep workflow 自身的缩进（issue #22 F8）：matrix 的写法或缩进一变，
+/// `grep -c '^          - target: '` 就数成 0 或错值。现在由 package 作业为每个 target
+/// 落一份 manifest，release 作业按 manifest 核对归档。
+#[test]
+fn archive_count_comes_from_package_manifests() {
+    let root = repo_root();
+    let workflow = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect(".github/workflows/release.yml 应存在");
+    assert!(
+        !workflow.contains("grep -c '^          - target: '"),
+        "release.yml 不应再 grep 自身缩进来数矩阵条目：缩进或写法一变断言就失真"
+    );
+
+    let jobs = workflow_jobs(&workflow);
+    let package = jobs
+        .iter()
+        .find(|(name, _)| name == "package")
+        .expect("release.yml 应有 package 作业");
+    assert!(
+        package
+            .1
+            .iter()
+            .any(|line| line.contains("manifest-${{ matrix.target }}.txt")),
+        "package 作业应为每个 target 落一份 manifest-<target>.txt"
+    );
+
+    let release = jobs
+        .iter()
+        .find(|(name, _)| name == "release")
+        .expect("release.yml 应有 release 作业");
+    assert!(
+        release.1.iter().any(|line| line.contains("manifest-*.txt")),
+        "release 作业应按 dist/manifest-*.txt 核对归档数"
+    );
+    assert!(
+        !release
+            .1
+            .iter()
+            .any(|line| line.contains("../.github/workflows/release.yml")),
+        "release 作业不应再读 workflow 自身来数构建目标"
+    );
+}
+
 /// 锚点计算的单元测试。
 ///
 /// slugify / heading_slugs 是守卫自己的逻辑：它们错了，锚点校验会安静地放过坏链接。
