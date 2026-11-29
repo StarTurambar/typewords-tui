@@ -107,7 +107,10 @@ fn daily_aggregate_follows_statistics_changes() {
     push_statistics(&mut app, 3);
     let filled = app.daily_aggregate();
     assert_eq!(filled.all.len(), 3, "追加统计后必须重算，不能停在旧结果上");
-    assert_eq!(filled.all.values().map(|day| day.spend).sum::<i64>(), 180_000);
+    assert_eq!(
+        filled.all.values().map(|day| day.spend).sum::<i64>(),
+        180_000
+    );
     assert_eq!(filled.per_dict.len(), app.boot.base.word.book_list.len());
 
     // 主页的「今日」数字与统计页同源：refresh_stats 也必须看到新记录。

@@ -51,11 +51,6 @@ impl DailyAggregate {
         Self { all, per_dict }
     }
 
-    /// 第 `index` 本词典的按日聚合（下标与 `book_list` 同序）。
-    pub fn for_dict(&self, index: usize) -> Option<&BTreeMap<NaiveDate, DayTotals>> {
-        self.per_dict.get(index)
-    }
-
     /// 缓存键：它变了，聚合结果就可能变。
     ///
     /// 统计记录只会被**追加**——`flush_stat_to_store`、单词测试与文章结算都是
@@ -94,7 +89,6 @@ impl DailyAggregate {
 pub fn daily_totals(base: &BaseState) -> BTreeMap<NaiveDate, DayTotals> {
     DailyAggregate::build(base).all
 }
-
 
 /// 按本地自然日聚合**单本词典**的 statistics。
 ///

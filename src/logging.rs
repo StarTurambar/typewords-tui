@@ -403,7 +403,10 @@ mod tests {
         let keep = Duration::from_secs(7 * SECONDS_PER_DAY);
         let now = SystemTime::now();
         assert!(is_expired(now, now - keep - Duration::from_secs(1), keep));
-        assert!(!is_expired(now, now - keep, keep), "刚好到窗口边界还不算过期");
+        assert!(
+            !is_expired(now, now - keep, keep),
+            "刚好到窗口边界还不算过期"
+        );
         assert!(!is_expired(now, now - Duration::from_secs(60), keep));
         // 时钟偏差让刚写的文件「落在未来」：离窗口还差得远，保留。
         assert!(!is_expired(now, now + Duration::from_secs(30), keep));

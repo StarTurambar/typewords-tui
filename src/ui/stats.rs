@@ -129,7 +129,7 @@ fn body_line_count(app: &App) -> usize {
         .count()
         .min(6);
     // `recent_days`：最近 `RECENT_DAYS` 个有记录的日子，一个都没有时一行占位。
-    let recent = aggregate.all.len().min(RECENT_DAYS).max(1);
+    let recent = aggregate.all.len().clamp(1, RECENT_DAYS);
     2 + weeks + 1 + (1 + breakdown) + 1 + 1 + recent
 }
 
@@ -553,7 +553,11 @@ fn body_scroll_state(app: &App, layout: &StatsLayout) -> widgets::ScrollbarState
         .len(),
         "统计页正文的行数必须与真的拼出来的行数一致"
     );
-    widgets::ScrollbarState::new(app.stats_scroll as usize, body_line_count(app), layout.visible)
+    widgets::ScrollbarState::new(
+        app.stats_scroll as usize,
+        body_line_count(app),
+        layout.visible,
+    )
 }
 
 /// 正文滚动条所在的最右一列（绘制与命中共用）。
