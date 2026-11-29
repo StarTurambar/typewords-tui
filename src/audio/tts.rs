@@ -36,6 +36,7 @@ pub fn speak(text: &str, voice: &str, speed: f64) {
         if availability().is_err() {
             return;
         }
+        report_voice_status();
         session::speak(text, voice, rate(speed));
     }
 
@@ -78,7 +79,16 @@ Add-Type -AssemblyName System.Speech;
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer;
 $s.SetOutputToDefaultAudioDevice();
 $voice = $env:TYPEWORDS_TTS_VOICE;
-if ($voice) { try { $s.SelectVoice($voice) } catch { } }
+if ($voice) {
+  try { $s.SelectVoice($voice) }
+  catch {
+    if ($env:TYPEWORDS_TTS_STATUS) { try { $voice | Out-File -FilePath $env:TYPEWORDS_TTS_STATUS -Encoding ascii -Append } catch { } }
+    try {
+      $alt = ($s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1).VoiceInfo.Name;
+      if ($alt) { $s.SelectVoice($alt) }
+    } catch { }
+  }
+}
 $reader = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8);
 while ($null -ne ($line = $reader.ReadLine())) {
   $bar = $line.IndexOf('|');
@@ -91,6 +101,50 @@ while ($null -ne ($line = $reader.ReadLine())) {
   try { $s.SpeakAsyncCancelAll(); [void]$s.SpeakAsync($text) } catch { }
 }
 ";
+
+/// 脚本回写「音色不可用」用的环境变量名（Windows）。
+///
+/// 脚本是异步处理的，Rust 侧没法同步等它；于是让它把失败原因写进一个临时
+/// 文件，Rust 在下一次朗读前读走并记进日志（见 `report_voice_status`）。
+#[cfg(any(windows, test))]
+const ENV_STATUS: &str = "TYPEWORDS_TTS_STATUS";
+
+#[cfg(windows)]
+use std::path::PathBuf;
+
+#[cfg(any(windows, test))]
+use std::path::Path;
+
+/// 状态文件路径：带上进程号，避免两个实例互相读到对方的告警。
+#[cfg(windows)]
+fn status_file() -> PathBuf {
+    std::env::temp_dir().join(format!("typewords-tui-tts-{}.txt", std::process::id()))
+}
+
+/// 读走脚本留下的音色告警并写进运行日志。
+///
+/// 写 stdin 的那一刻脚本还没跑到 `SelectVoice`，所以只能在下一次朗读之前读；
+/// 练习页连续换词，几秒内日志里就会出现这条记录。
+#[cfg(windows)]
+fn report_voice_status() {
+    if let Some(voice) = take_voice_status(&status_file()) {
+        crate::logging::warn(format!(
+            "系统 TTS：音色 {voice} 不可用（多半没装该语音包），已退回系统默认英文音色"
+        ));
+    }
+}
+
+/// 读走状态文件：返回其中记下的音色名，并把文件删掉（避免重复告警）。
+///
+/// 空文件、读不到（文件不存在 / 权限）都返回 `None`。
+#[cfg(any(windows, test))]
+fn take_voice_status(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let _ = std::fs::remove_file(path);
+    // 脚本用 ascii 写（不带 BOM），但别的工具可能留下 BOM，顺手剥掉。
+    let voice = text.trim().trim_start_matches('\u{feff}').trim();
+    (!voice.is_empty()).then(|| voice.to_string())
+}
 
 /// 非 Windows：一次朗读一个即发即忘的子进程。
 #[cfg(not(windows))]
@@ -242,7 +296,7 @@ mod session {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, MutexGuard};
 
-    use super::{SCRIPT, protocol_line};
+    use super::{ENV_STATUS, SCRIPT, protocol_line, status_file};
 
     pub(super) struct Session {
         pub(super) child: Child,
@@ -379,6 +433,8 @@ mod session {
             // 脚本文本，`$args` 收不到（见 `SCRIPT` 的文档）。
             command.env("TYPEWORDS_TTS_VOICE", voice);
         }
+        // 脚本把「音色选不到」写在这里，Rust 下一次朗读前读走并记日志。
+        command.env(ENV_STATUS, status_file());
         // 不要用 `-WindowStyle Hidden`：那正是安全软件「隐藏执行 PowerShell」
         // 规则最典型的匹配特征。CREATE_NO_WINDOW 同样不出窗口（与有道播放共用）。
         crate::audio::no_console_window(&mut command);
@@ -424,6 +480,35 @@ mod tests {
             SCRIPT.contains("TYPEWORDS_TTS_VOICE"),
             "音色走环境变量，不拼进脚本也不追加 argv"
         );
+        assert!(
+            SCRIPT.contains(ENV_STATUS),
+            "音色选不到时要把原因回写给 Rust，否则日志里没有线索"
+        );
+        assert!(
+            SCRIPT.contains("GetInstalledVoices"),
+            "选不到指定音色时应退回已安装的英文音色"
+        );
+    }
+
+    /// 状态文件读到就删：不删的话每个新词都会重复告警一次。
+    #[test]
+    fn voice_status_is_read_once_then_removed() {
+        let path = std::env::temp_dir().join(format!(
+            "typewords-tui-tts-test-{}-{}.txt",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&path, "Microsoft David Desktop\r\n").expect("应能写状态文件");
+        assert_eq!(
+            take_voice_status(&path),
+            Some("Microsoft David Desktop".to_string())
+        );
+        assert!(!path.exists(), "读到之后应删掉，避免下次重复告警");
+
+        std::fs::write(&path, "\r\n").expect("应能写空状态文件");
+        assert_eq!(take_voice_status(&path), None);
+        assert!(!path.exists(), "空状态文件也要删掉");
+        assert_eq!(take_voice_status(&path), None, "文件不存在时不应 panic");
     }
 
     #[cfg(not(windows))]
@@ -512,6 +597,12 @@ mod tests {
                     && value == Some(std::ffi::OsStr::new("Microsoft Zira Desktop"))
             }),
             "音色应通过环境变量 TYPEWORDS_TTS_VOICE 传入"
+        );
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, _)| key == std::ffi::OsStr::new(ENV_STATUS)),
+            "状态文件路径应通过环境变量交给脚本"
         );
     }
 

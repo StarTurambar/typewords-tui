@@ -627,8 +627,10 @@ impl SettingState {
 
     /// 按「英式 / 美式」选择系统 TTS 的音色。
     ///
-    /// Windows 上 `Microsoft Zira Desktop` 是英文音色；macOS 用 `Samantha`；
-    /// Linux 的 espeak 用 `en`。
+    /// Windows 上恒为 `Microsoft Zira Desktop`：Windows 没有保证存在的英式
+    /// 系统音色，`soundType` 在这里只影响有道发音的 `type`。音色没装时
+    /// PowerShell 脚本会退回已安装的英文音色，并把原因写进运行日志。
+    /// macOS 用 `Samantha` / `Daniel`；Linux 的 espeak 用 `en`。
     pub fn tts_voice(&self, sound_type: &str) -> &'static str {
         if cfg!(target_os = "windows") {
             "Microsoft Zira Desktop"
