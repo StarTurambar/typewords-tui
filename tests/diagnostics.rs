@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
-use typewords_tui::cli::Command;
+use typewords_tui::cli::{Cli, Command};
 use typewords_tui::logging::Level;
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -19,6 +19,21 @@ fn serial() -> MutexGuard<'static, ()> {
     SERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 在全局日志锁内执行 `f`。
+fn with_serial<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = serial();
+    f()
+}
+
+/// 串行执行会重设进程级 logger 的 `run`。
+///
+/// 日志用例必须串行（同一个测试进程内并行跑会互相改掉当前日志文件）。
+/// 把取锁收进 helper 后，新增用例只要调 `run_serial` 就不会漏锁；直接调
+/// `logging::init` 的用例用 `with_serial` 包住整段。
+fn run_serial(cli: Cli) -> anyhow::Result<()> {
+    with_serial(|| typewords_tui::run(cli))
 }
 
 fn log_files(home: &Path) -> Vec<PathBuf> {
@@ -47,11 +62,10 @@ fn only_log_text(home: &Path) -> String {
 
 #[test]
 fn successful_command_writes_log_with_startup_context() {
-    let _guard = serial();
     let fixture = common::Fixture::new();
     let mut cli = fixture.cli();
     cli.command = Some(Command::Task);
-    typewords_tui::run(cli).expect("task 应执行成功");
+    run_serial(cli).expect("task 应执行成功");
 
     let text = only_log_text(&fixture.home());
     assert!(text.contains("INFO"), "{text}");
@@ -67,13 +81,12 @@ fn successful_command_writes_log_with_startup_context() {
 
 #[test]
 fn explicit_log_file_replaces_the_default_location() {
-    let _guard = serial();
     let fixture = common::Fixture::new();
     let custom = fixture.root.path().join("custom-logs").join("my-tw.log");
     let mut cli = fixture.cli();
     cli.command = Some(Command::Task);
     cli.log = Some(custom.clone());
-    typewords_tui::run(cli).expect("task 应执行成功");
+    run_serial(cli).expect("task 应执行成功");
 
     let text = fs::read_to_string(&custom).expect("--log 指定的文件应存在");
     assert!(text.contains("执行: task"), "{text}");
@@ -85,12 +98,11 @@ fn explicit_log_file_replaces_the_default_location() {
 
 #[test]
 fn no_log_skips_logging_entirely() {
-    let _guard = serial();
     let fixture = common::Fixture::new();
     let mut cli = fixture.cli();
     cli.command = Some(Command::Task);
     cli.no_log = true;
-    typewords_tui::run(cli).expect("task 应执行成功");
+    run_serial(cli).expect("task 应执行成功");
 
     assert!(
         log_files(&fixture.home()).is_empty(),
@@ -101,12 +113,11 @@ fn no_log_skips_logging_entirely() {
 
 #[test]
 fn log_level_error_filters_info_records() {
-    let _guard = serial();
     let fixture = common::Fixture::new();
     let mut cli = fixture.cli();
     cli.command = Some(Command::Task);
     cli.log_level = Level::Error;
-    typewords_tui::run(cli).expect("task 应执行成功");
+    run_serial(cli).expect("task 应执行成功");
 
     let text = only_log_text(&fixture.home());
     assert!(
@@ -117,14 +128,13 @@ fn log_level_error_filters_info_records() {
 
 #[test]
 fn startup_error_is_logged_even_when_the_command_fails() {
-    let _guard = serial();
     let fixture = common::Fixture::new();
     // 父进程先占住数据目录，子命令会在 dispatch 之前被拒绝；这条错误必须
     // 留在日志里（用户双击启动第二个实例时最常遇到）。
     let lock = fixture.paths().lock_home().expect("父进程应先拿到锁");
     let mut cli = fixture.cli();
     cli.command = Some(Command::Task);
-    let err = typewords_tui::run(cli).expect_err("持锁期间必须报错");
+    let err = run_serial(cli).expect_err("持锁期间必须报错");
     assert!(
         err.to_string().contains("另一个实例正在使用该数据目录"),
         "错误信息应指向数据目录锁: {err}"
@@ -142,7 +152,6 @@ fn startup_error_is_logged_even_when_the_command_fails() {
 
 #[test]
 fn doctor_reports_the_log_directory() {
-    let _guard = serial();
     let fixture = common::Fixture::new();
     let mut out: Vec<u8> = Vec::new();
     typewords_tui::cli::doctor_to(&mut out, &fixture.paths()).expect("doctor 应成功");
@@ -159,12 +168,11 @@ fn doctor_reports_the_log_directory() {
 /// 顺序不同」没法从日志里解释，`--seed` 也没有可对照的值。
 #[test]
 fn task_preview_logs_the_fixed_seed() {
-    let _guard = serial();
     let fixture = common::Fixture::new();
     let mut cli = fixture.cli();
     cli.command = Some(Command::Task);
     cli.seed = None;
-    typewords_tui::run(cli).expect("task 应执行成功");
+    run_serial(cli).expect("task 应执行成功");
 
     let text = only_log_text(&fixture.home());
     assert!(
@@ -177,35 +185,36 @@ fn task_preview_logs_the_fixed_seed() {
 /// 根本没法执行——用户拿不到那个值。日志里的数字必须就是实际用的种子。
 #[test]
 fn tui_logs_the_random_seed_so_a_run_can_be_replayed() {
-    let _guard = serial();
-    let fixture = common::Fixture::new();
-    let log = fixture.root.path().join("logs").join("seed.log");
-    typewords_tui::logging::init(
-        &fixture.home(),
-        typewords_tui::logging::Options {
-            file: Some(&log),
-            level: Level::Info,
-            disabled: false,
-        },
-    )
-    .expect("日志应能初始化");
-    let mut cli = fixture.cli();
-    cli.seed = None;
-    let app = typewords_tui::app::build_for_test(fixture.paths(), cli).expect("应能创建应用");
-    typewords_tui::logging::disable();
+    with_serial(|| {
+        let fixture = common::Fixture::new();
+        let log = fixture.root.path().join("logs").join("seed.log");
+        typewords_tui::logging::init(
+            &fixture.home(),
+            typewords_tui::logging::Options {
+                file: Some(&log),
+                level: Level::Info,
+                disabled: false,
+            },
+        )
+        .expect("日志应能初始化");
+        let mut cli = fixture.cli();
+        cli.seed = None;
+        let app = typewords_tui::app::build_for_test(fixture.paths(), cli).expect("应能创建应用");
+        typewords_tui::logging::disable();
 
-    let text = fs::read_to_string(&log).expect("日志文件应存在");
-    let line = text
-        .lines()
-        .find(|line| line.contains("随机种子: "))
-        .unwrap_or_else(|| panic!("日志里应有随机种子: {text}"));
-    let seed: u64 = line
-        .split("随机种子: ")
-        .nth(1)
-        .and_then(|rest| rest.split('（').next())
-        .expect("种子行应带数值")
-        .trim()
-        .parse()
-        .expect("种子应是数字");
-    assert_eq!(app.seed, seed, "日志里的种子必须就是本次运行实际用的种子");
+        let text = fs::read_to_string(&log).expect("日志文件应存在");
+        let line = text
+            .lines()
+            .find(|line| line.contains("随机种子: "))
+            .unwrap_or_else(|| panic!("日志里应有随机种子: {text}"));
+        let seed: u64 = line
+            .split("随机种子: ")
+            .nth(1)
+            .and_then(|rest| rest.split('（').next())
+            .expect("种子行应带数值")
+            .trim()
+            .parse()
+            .expect("种子应是数字");
+        assert_eq!(app.seed, seed, "日志里的种子必须就是本次运行实际用的种子");
+    });
 }
