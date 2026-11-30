@@ -93,6 +93,41 @@ fn masked_mode_renders_placeholder_blocks() {
         actual, normal,
         "默写模式泄露了真实字形（删掉遮罩时这条必须红）：{actual:?}"
     );
+    // 最终屏幕也要证明画的是遮罩，而不只是 `layout.big` 这份中间结果。
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| app.render(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let word_area = layout.word_area;
+    let mut screen_rows = Vec::new();
+    for y in word_area.y..word_area.bottom() {
+        let mut row = String::new();
+        for x in word_area.x..word_area.right() {
+            row.push_str(buffer.cell((x, y)).map(|cell| cell.symbol()).unwrap_or(" "));
+        }
+        screen_rows.push(row.trim().to_string());
+    }
+    for line in &masked {
+        let needle = line.trim();
+        assert!(
+            screen_rows.iter().any(|row| row == needle),
+            "最终屏幕应画出遮罩行: {needle:?}"
+        );
+    }
+    for line in &normal {
+        let needle = line.trim();
+        if masked
+            .iter()
+            .any(|masked_line| masked_line.trim() == needle)
+        {
+            continue;
+        }
+        assert!(
+            !screen_rows.iter().any(|row| row == needle),
+            "最终屏幕不应画出真实字形: {needle:?}"
+        );
+    }
+
     // 占位是空心方框：含内部空白，且只由半块字符组成。
     let masked_text = masked.join("\n");
     assert!(
@@ -445,34 +480,155 @@ fn home_compact_renders_at_min_size() {
     assert!(text.contains("今日任务"));
 }
 
-/// 6 套内置主题必须各自生效，且渲染用的就是该主题的色板。
+/// `docs/themes.md` 的内置色板表：主题 id → token → 颜色。
+///
+/// 期望值必须来自**独立于代码**的来源：只拿 `builtin_specs()` 去校验
+/// `app.theme()`，两边读的是同一份 spec，色板写错、id 拼错都仍然相等
+/// （issue #25 TQ-4 的自证循环）。这里直接解析用户文档里的色板表。
+fn documented_palette() -> std::collections::BTreeMap<
+    String,
+    std::collections::BTreeMap<String, typewords_tui::theme::ThemeColor>,
+> {
+    use std::collections::BTreeMap;
+    use typewords_tui::theme::ThemeColor;
+
+    const THEMES_DOC: &str = include_str!("../docs/themes.md");
+    let mut lines = THEMES_DOC.lines();
+    let header = lines
+        .find(|line| line.trim_start().starts_with("| token |"))
+        .expect("docs/themes.md 应有内置色板表");
+    let themes: Vec<String> = header
+        .split('|')
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+        .skip(1)
+        .map(str::to_string)
+        .collect();
+    assert!(themes.len() >= 6, "色板表应列出全部内置主题: {themes:?}");
+
+    let mut palette: BTreeMap<String, BTreeMap<String, ThemeColor>> = BTreeMap::new();
+    for theme in &themes {
+        palette.insert(theme.clone(), BTreeMap::new());
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') {
+            break;
+        }
+        let cells: Vec<&str> = trimmed.split('|').map(str::trim).collect();
+        let token = cells.get(1).copied().unwrap_or("").trim_matches('`');
+        if token.is_empty() || token.starts_with('-') {
+            continue;
+        }
+        for (index, theme) in themes.iter().enumerate() {
+            let value = cells.get(index + 2).copied().unwrap_or("");
+            let color = ThemeColor::parse(value).unwrap_or_else(|error| {
+                panic!("docs/themes.md 里 {theme}.{token} 不是合法颜色 {value:?}: {error}")
+            });
+            palette
+                .get_mut(theme)
+                .expect("主题已登记")
+                .insert(token.to_string(), color);
+        }
+    }
+    palette
+}
+
+/// 6 套内置主题的 id / 中文名必须与文档一致。
+const BUILTIN_THEME_LABELS: &[(&str, &str)] = &[
+    ("dark", "深色"),
+    ("light", "浅色"),
+    ("high-contrast", "高对比"),
+    ("midnight", "午夜墨"),
+    ("paper", "纸墨"),
+    ("ikb", "克莱因蓝"),
+];
+
+/// 6 套内置主题必须各自生效，且渲染用的就是 `docs/themes.md` 里的色板。
 ///
 /// 旧断言拿 `app.theme().bg` 与同一份 registry 渲染出的 cell 比——主题 id
-/// 拼错、加载失败回退深色时两边仍然相等，是自证循环。这里把期望值换成
-/// `builtin_specs()` 按 id 查到的色板与中文名：id 拼错会先命中 label 的
-/// 「缺失，回退深色」分支，色板写错会命中色值不等。
+/// 拼错、加载失败回退深色时两边仍然相等，是自证循环。这里把 13 个 token
+/// 逐项与文档色板表比对，id / 中文名用固定表校验；改错任何一个色值或 id
+/// 都会先在这条用例上红。
 #[test]
 fn all_builtin_themes_render_home() {
-    let specs = typewords_tui::theme::builtin_specs();
-    assert_eq!(specs.len(), 6, "内置主题数量与设置页循环顺序应一致");
+    use typewords_tui::theme::builtin_specs;
+
+    let palette = documented_palette();
+    let specs = builtin_specs();
+    assert_eq!(
+        specs.len(),
+        BUILTIN_THEME_LABELS.len(),
+        "内置主题数量与设置页循环顺序应一致"
+    );
+    assert_eq!(
+        specs.len(),
+        palette.len(),
+        "内置主题数量应与 docs/themes.md 的色板表一致"
+    );
 
     let mut rendered_bg = Vec::new();
-    for spec in specs {
+    for spec in &specs {
+        let documented = palette
+            .get(&spec.id)
+            .unwrap_or_else(|| panic!("docs/themes.md 的色板表里没有内置主题 {}", spec.id));
+        let expected = [
+            documented["bg"],
+            documented["panel"],
+            documented["element"],
+            documented["border"],
+            documented["fg"],
+            documented["muted"],
+            documented["dim"],
+            documented["accent"],
+            documented["accent_alt"],
+            documented["warn"],
+            documented["good"],
+            documented["bad"],
+            documented["selection"],
+        ];
+        let actual = [
+            spec.colors.bg,
+            spec.colors.panel,
+            spec.colors.element,
+            spec.colors.border,
+            spec.colors.fg,
+            spec.colors.muted,
+            spec.colors.dim,
+            spec.colors.accent,
+            spec.colors.accent_alt,
+            spec.colors.warn,
+            spec.colors.good,
+            spec.colors.bad,
+            spec.colors.selection,
+        ];
+        assert_eq!(
+            actual, expected,
+            "主题 {} 的 13 个 token 应与 docs/themes.md 一致",
+            spec.id
+        );
+
+        let label = BUILTIN_THEME_LABELS
+            .iter()
+            .find(|(id, _)| *id == spec.id)
+            .map(|(_, label)| *label)
+            .unwrap_or_else(|| panic!("docs/themes.md 应登记内置主题 {} 的中文名", spec.id));
+        assert_eq!(spec.label(), label, "主题 {} 的中文名不对", spec.id);
+
         let fixture = common::Fixture::new();
         let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
         app.boot.settings.theme = spec.id.clone();
-
         assert_eq!(
             app.theme_label(),
-            spec.label(),
+            label,
             "主题 {} 应按 id 命中内置主题，而不是回退深色",
             spec.id
         );
-        let expected = typewords_tui::ui::Theme::from_spec(&spec);
+        let expected_theme = typewords_tui::ui::Theme::from_spec(spec);
         assert_eq!(
             app.theme().bg,
-            expected.bg,
-            "主题 {} 的背景色应来自 builtin_specs 的色板",
+            expected_theme.bg,
+            "主题 {} 的背景色应来自文档色板",
             spec.id
         );
 
@@ -485,11 +641,11 @@ fn all_builtin_themes_render_home() {
                 .buffer()
                 .content()
                 .iter()
-                .any(|cell| cell.bg == expected.bg),
+                .any(|cell| cell.bg == expected_theme.bg),
             "主题 {} 的背景应被渲染",
             spec.id
         );
-        rendered_bg.push(expected.bg);
+        rendered_bg.push(expected_theme.bg);
     }
     // 六套主题的 bg 两两不同：复制粘贴色板时这条会先红。
     let mut unique = rendered_bg.clone();
