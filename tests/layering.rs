@@ -22,17 +22,17 @@
 //!   禁止清单，不必手工同步（`domain` / `theme` 仍用显式禁止清单，语义是
 //!   「只不许这几个上层模块」）。
 //!
-//! 仍然守不住的三类（都写不出「看起来不像刻意绕过」的代码，故不追）：
+//! 仍然守不住的两类（都要刻意写才写得出，故不追）：
 //!
 //! - 宏在别处定义、在受守护层里展开：展开结果对 `syn` 不可见，需要编译器侧检查。
+//!   受守护层**自己写**的 `macro_rules!` 体是扫得到的。
 //! - `use crate as root;` 或 `use crate::*;` 起别名后再走非限定路径：`resolve` 只
 //!   认 `crate` / `self` / `super` 开头的写法，别名与 glob 导入不追踪。
-//! - 运行时才拼出来的路径（`include!` 的参数是字符串，`path` 的值也是字符串）：
-//!   守卫只看得到字面量本身。
 
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{TokenStream, TokenTree};
+use syn::ext::IdentExt;
 use syn::visit::Visit;
 
 /// domain 的禁止清单：上层模块与终端相关 crate。
@@ -75,7 +75,10 @@ fn source_files(path: &Path) -> Vec<PathBuf> {
         // 读不到就判红：静默跳过会让守卫少扫文件却依然绿。
         let entries = std::fs::read_dir(dir)
             .unwrap_or_else(|error| panic!("读不到目录 {}：{error}", dir.display()));
-        for entry in entries.flatten() {
+        for entry in entries {
+            // 单个目录项读不到同样判红：静默少扫一个文件等于守卫悄悄失效。
+            let entry =
+                entry.unwrap_or_else(|error| panic!("读不到目录项 {}：{error}", dir.display()));
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, out);
@@ -152,33 +155,42 @@ fn declared_dependencies() -> Vec<String> {
     names
 }
 
-/// 从 `Cargo.toml` 文本里挑出依赖名，兼容三种写法：
+/// 从 `Cargo.toml` 文本里挑出依赖名，兼容这些写法：
 ///
-/// - `[dependencies]` 表头下的 `name = "1"`；
+/// - `[dependencies]` / `[dev-dependencies]` / `[build-dependencies]` 表头下的
+///   `name = "1"`（表头带空格或行尾注释也认）；
 /// - `[dependencies.name]` / `[dev-dependencies.name]` 子表；
-/// - `[target.'cfg(windows)'.dependencies]`（及其 `.name` 子表）。
+/// - `[target.'cfg(windows)'.dependencies]`（及其 `.name` 子表）；
+/// - `foo.workspace = true` 这种点号 key（依赖名是首段）；
+/// - `serde = {` 起头、跨多行的 inline table（里面的 `version` / `features`
+///   不是依赖）。
 ///
-/// 解析不了就少一条禁止项，也就是守卫静默失效——所以这里宁可认错也不认漏。
+/// 解析不了就少一条禁止项，也就是守卫静默失效——所以这里宁可多认也不漏。
 fn parse_dependency_names(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut in_dependencies = false;
+    // 多行 inline table 的嵌套层数：`serde = {` 之后的行不是依赖声明。
+    let mut depth: isize = 0;
     for line in text.lines() {
+        let line = strip_toml_comment(line);
         let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if depth > 0 {
+            depth += brace_delta(line);
+            continue;
+        }
         if let Some(section) = line
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
         {
-            let parts: Vec<&str> = section.split('.').collect();
-            let kind = parts.iter().position(|part| {
-                matches!(
-                    *part,
-                    "dependencies" | "dev-dependencies" | "build-dependencies"
-                )
-            });
+            let parts: Vec<&str> = section.split('.').map(str::trim).collect();
+            let kind = parts.iter().position(|part| is_dependency_table(part));
             match kind {
                 // `[dependencies.foo]` / `[target.'cfg(x)'.dependencies.foo]`：表头就是依赖本身
                 Some(index) if index + 1 < parts.len() => {
-                    names.push(normalize_dependency_name(parts[index + 1]));
+                    names.push(dependency_name(parts[index + 1]));
                     in_dependencies = false;
                 }
                 // `[dependencies]` / `[target.'cfg(x)'.dependencies]`：下面每行一个依赖
@@ -187,14 +199,14 @@ fn parse_dependency_names(text: &str) -> Vec<String> {
             }
             continue;
         }
-        // 注释里也可能出现 `=`，且中文说明整体算 `is_alphanumeric`，先剔掉。
-        if !in_dependencies || line.starts_with('#') {
+        if !in_dependencies {
             continue;
         }
-        let Some((name, _)) = line.split_once('=') else {
+        let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let name = normalize_dependency_name(name);
+        depth = brace_delta(value);
+        let name = dependency_name(key);
         // 依赖项的续行（features 数组里的 `"crossterm",`）不是合法名字，直接跳过。
         if !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
             names.push(name);
@@ -205,12 +217,47 @@ fn parse_dependency_names(text: &str) -> Vec<String> {
     names
 }
 
-/// 去掉引号与 `-`：`"serde-json" = "1"` → `serde_json`。
-fn normalize_dependency_name(name: &str) -> String {
-    name.trim()
-        .trim_matches(['"', '\''])
-        .trim()
-        .replace('-', "_")
+/// 去掉行尾注释；引号里的 `#` 不算注释起点（`[target.'cfg(…)']` 里有引号）。
+fn strip_toml_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    for (index, ch) in line.char_indices() {
+        match ch {
+            '"' | '\'' => {
+                if quote == Some(ch) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(ch);
+                }
+            }
+            '#' if quote.is_none() => return &line[..index],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// 这一行里 `{` 比 `}` 多几个（负数表示闭合多于开启）。
+fn brace_delta(line: &str) -> isize {
+    line.matches('{').count() as isize - line.matches('}').count() as isize
+}
+
+fn is_dependency_table(part: &str) -> bool {
+    matches!(
+        part.trim_matches(['"', '\'']),
+        "dependencies" | "dev-dependencies" | "build-dependencies"
+    )
+}
+
+/// 依赖名：去掉引号与 `-`，点号 key 取首段（`foo.workspace = true` → `foo`）。
+fn dependency_name(key: &str) -> String {
+    let key = key.trim();
+    let unquoted = key.trim_matches(['"', '\'']);
+    let first = if unquoted.len() == key.len() {
+        unquoted.split('.').next().unwrap_or(unquoted)
+    } else {
+        unquoted
+    };
+    first.trim().replace('-', "_")
 }
 
 /// 白名单反推出的禁止清单：crate 里除白名单外的全部顶层模块 + 全部外部 crate。
@@ -362,32 +409,41 @@ impl ForbiddenVisitor<'_> {
 
     /// 从一段以 `crate` / `super` / `self` 开头的 token 里取出依赖根。
     ///
-    /// 兼容 `crate::store`、`super::super::store` 与 `crate::{store, ui}`：
-    /// 把连续的 `ident :: ident …` 还原成路径段后交给 `resolve` 归一。
+    /// 兼容 `crate::store`、`super::super::store`、`crate::{store, ui}` 与
+    /// `super::{super::app, store}`：分组里的每一项都当作**完整路径**接着前面的
+    /// 段继续解析，而不是只取首个 ident。
     fn path_roots_in(&self, trees: &[TokenTree]) -> Vec<String> {
+        self.path_segments_in(trees)
+            .iter()
+            .filter_map(|segments| self.resolve(segments))
+            .collect()
+    }
+
+    /// 把一段 token 还原成若干条路径段：`super::{super::app, store}` 得到
+    /// `["super", "super", "app"]` 与 `["super", "store"]` 两条。
+    fn path_segments_in(&self, trees: &[TokenTree]) -> Vec<Vec<String>> {
         let mut segments: Vec<String> = Vec::new();
         let mut index = 0;
         while let Some(TokenTree::Ident(ident)) = trees.get(index) {
-            segments.push(ident.to_string());
+            segments.push(ident.unraw().to_string());
             index += 1;
             if !(is_colon(trees.get(index)) && is_colon(trees.get(index + 1))) {
                 break;
             }
             index += 2;
-            // `crate::{store, ui}`：分组里每一项都接着前面的段继续解析。
             if let Some(TokenTree::Group(group)) = trees.get(index) {
-                let mut roots = Vec::new();
-                for item in group_item_idents(group.stream()) {
-                    let mut full = segments.clone();
-                    full.push(item);
-                    if let Some(root) = self.resolve(&full) {
-                        roots.push(root);
+                let mut paths = Vec::new();
+                for item in split_top_level(group.stream()) {
+                    for tail in self.path_segments_in(&item) {
+                        let mut full = segments.clone();
+                        full.extend(tail);
+                        paths.push(full);
                     }
                 }
-                return roots;
+                return paths;
             }
         }
-        self.resolve(&segments).into_iter().collect()
+        vec![segments]
     }
 }
 
@@ -437,21 +493,24 @@ fn is_colon(token: Option<&TokenTree>) -> bool {
     matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == ':')
 }
 
-/// `crate::{app, store::FileStore, ui}` 分组里每一项的首个 ident。
-fn group_item_idents(stream: TokenStream) -> Vec<String> {
-    let mut idents = Vec::new();
-    let mut at_item_start = true;
+/// 按顶层逗号把 token 流切成若干项（分组内部不会误切）。
+fn split_top_level(stream: TokenStream) -> Vec<Vec<TokenTree>> {
+    let mut items = Vec::new();
+    let mut current = Vec::new();
     for token in stream {
-        match token {
-            TokenTree::Punct(punct) if punct.as_char() == ',' => at_item_start = true,
-            TokenTree::Ident(ident) if at_item_start => {
-                idents.push(ident.to_string());
-                at_item_start = false;
+        match &token {
+            TokenTree::Punct(punct) if punct.as_char() == ',' => {
+                if !current.is_empty() {
+                    items.push(std::mem::take(&mut current));
+                }
             }
-            _ => at_item_start = false,
+            _ => current.push(token),
         }
     }
-    idents
+    if !current.is_empty() {
+        items.push(current);
+    }
+    items
 }
 
 /// 绕过守卫的写法：`include!` 与 `#[path]` 拉进来的文件不在扫描范围内。
@@ -466,34 +525,35 @@ fn smuggling_constructs(source: &str) -> Vec<String> {
 
     impl<'ast> Visit<'ast> for SmuggleVisitor {
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if mac
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "include")
-            {
+            if path_ends_with(&mac.path, "include") {
                 self.found.push("include!".to_string());
             }
             // `macro_rules!` 的体也是 token 流：`macro_rules! m { () => { include!("…") } }`
-            // 里那个 `include!` 不会作为 `Macro` 节点出现。
-            scan_tokens(mac.tokens.clone(), &mut self.found);
+            // 里那个 `include!` 不会作为 `Macro` 节点出现。宏体里的 `path = …`
+            // 是普通变量 / 匹配器参数，不当作 `#[path]`。
+            scan_include_tokens(mac.tokens.clone(), &mut self.found);
             syn::visit::visit_macro(self, mac);
         }
 
         fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
             match &attr.meta {
                 syn::Meta::Path(path) => {
-                    if path.is_ident("path") {
+                    if path_ends_with(path, "path") {
                         self.found.push("#[path]".to_string());
                     }
                 }
                 syn::Meta::NameValue(name_value) => {
-                    if name_value.path.is_ident("path") {
+                    if path_ends_with(&name_value.path, "path") {
                         self.found.push("#[path]".to_string());
                     }
                 }
-                // `#[cfg_attr(test, path = "…")]`：`path` 藏在参数 token 里。
-                syn::Meta::List(list) => scan_tokens(list.tokens.clone(), &mut self.found),
+                // 只有 `cfg_attr` 的参数里才可能藏一个真正的 `path` 属性：
+                // 自定义属性的 `path = "…"` 选项与宏体里的 `let path = …` 都不是。
+                syn::Meta::List(list) => {
+                    if path_ends_with(&list.path, "cfg_attr") {
+                        scan_path_tokens(list.tokens.clone(), &mut self.found);
+                    }
+                }
             }
             syn::visit::visit_attribute(self, attr);
         }
@@ -508,32 +568,52 @@ fn smuggling_constructs(source: &str) -> Vec<String> {
     found
 }
 
-/// 扫一遍 token 流里的 `include!` 与 `path =` / `path(…)`，递归进分组。
+/// 路径最后一段的 ident 是否叫 `name`；`r#path` 这类原始标识符先去掉 `r#`。
+fn path_ends_with(path: &syn::Path, name: &str) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident.unraw() == name)
+}
+
+/// 第 `index` 个 token 是不是名叫 `name` 的 ident（原始标识符同样先去掉 `r#`）。
+fn token_ident_is(trees: &[TokenTree], index: usize, name: &str) -> bool {
+    matches!(trees.get(index), Some(TokenTree::Ident(ident)) if ident.unraw() == name)
+}
+
+/// 扫 token 流里的 `include!`，递归进分组。
 ///
-/// `include!` 出现在 `macro_rules!` 体里时只有这一条路能看到；`#[cfg_attr(x,
-/// path = "…")]` 同理。
-fn scan_tokens(tokens: TokenStream, found: &mut Vec<String>) {
+/// `include!` 藏在 `macro_rules!` 体里时只有这一条路能看到；`r#include!` 也算。
+fn scan_include_tokens(tokens: TokenStream, found: &mut Vec<String>) {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     for index in 0..trees.len() {
-        if let TokenTree::Ident(ident) = &trees[index] {
-            let ident = ident.to_string();
-            if ident == "include"
-                && matches!(trees.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
-            {
-                found.push("include!".to_string());
-            }
-            // `path = "…"` 与 `path(…)`：属性名后面紧跟 `=` 或分组。
-            if ident == "path"
-                && matches!(
-                    trees.get(index + 1),
-                    Some(TokenTree::Punct(punct)) if punct.as_char() == '='
-                )
-            {
-                found.push("#[path]".to_string());
-            }
+        if token_ident_is(&trees, index, "include")
+            && matches!(trees.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!')
+        {
+            found.push("include!".to_string());
         }
         if let TokenTree::Group(group) = &trees[index] {
-            scan_tokens(group.stream(), found);
+            scan_include_tokens(group.stream(), found);
+        }
+    }
+}
+
+/// 扫 `cfg_attr` 参数里的 `path = "…"`，递归进分组。
+///
+/// 只在这个位置扫：`#[path]` 只接受 `= "file"` 这一种形式（`path(…)` 是
+/// malformed），而自定义属性的 `path = …` 选项与 `let path = …` 都不是属性。
+fn scan_path_tokens(tokens: TokenStream, found: &mut Vec<String>) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    for index in 0..trees.len() {
+        if token_ident_is(&trees, index, "path")
+            && matches!(
+                trees.get(index + 1),
+                Some(TokenTree::Punct(punct)) if punct.as_char() == '='
+            )
+        {
+            found.push("#[path]".to_string());
+        }
+        if let TokenTree::Group(group) = &trees[index] {
+            scan_path_tokens(group.stream(), found);
         }
     }
 }
@@ -602,10 +682,16 @@ fn the_audio_guard_forbids_upper_layers_and_unlisted_crates() {
         forbidden_references("use crate::store::FileStore;", &forbidden, &["audio"]),
         ["crate::store"]
     );
+    for other in ["use anyhow::Result;", "use serde::Serialize;"] {
+        assert_eq!(
+            forbidden_references(other, &forbidden, &["audio"]).len(),
+            1,
+            "{other} 应当被拦住"
+        );
+    }
     assert_eq!(
-        forbidden_references("use anyhow::Result;", &forbidden, &["audio"]),
-        ["anyhow"],
-        "audio 目前一个外部 crate 都不允许"
+        forbidden_references("use crate::app::App;", &forbidden, &["audio"]),
+        ["crate::app"]
     );
     for allowed in [
         "use crate::domain::types::SettingState;",
@@ -720,6 +806,41 @@ fn the_layering_guard_resolves_relative_paths_inside_token_streams() {
         ),
         ["crate::store"]
     );
+    // 分组里的每一项都是完整路径：`super::{super::app}` 不是「super 后面跟一个
+    // 叫 app 的 ident」，而是 `crate::app`。
+    assert_eq!(
+        forbidden_references(
+            "fn f() { assert!(super::{super::app}); }",
+            DOMAIN_FORBIDDEN,
+            &["domain", "flow"]
+        ),
+        ["crate::app"]
+    );
+    assert_eq!(
+        forbidden_references(
+            "fn f() { assert!(super::{super::app, super::store}); }",
+            DOMAIN_FORBIDDEN,
+            &["domain", "flow"]
+        ),
+        ["crate::app", "crate::store"]
+    );
+    assert_eq!(
+        forbidden_references(
+            "fn f() { assert!(crate::{store, ui}); }",
+            DOMAIN_FORBIDDEN,
+            &["domain"]
+        ),
+        ["crate::store", "crate::ui"]
+    );
+    // `self` 在 token 流里同样按模块展开：crate 根下的 `self::app` 是 `crate::app`。
+    assert_eq!(
+        forbidden_references(
+            "fn f() { assert!(self::app::Screen); }",
+            DOMAIN_FORBIDDEN,
+            &[]
+        ),
+        ["crate::app"]
+    );
 }
 
 #[test]
@@ -812,36 +933,49 @@ fn the_layering_guard_accepts_the_relative_paths_used_in_theme() {
 
 #[test]
 fn the_layering_guard_rejects_include_and_path_attributes() {
-    assert_eq!(
-        smuggling_constructs("fn f() { include!(\"../app/x.rs\"); }"),
-        ["include!"]
-    );
-    assert_eq!(
-        smuggling_constructs("#[path = \"../app/mod.rs\"] mod smuggled;"),
-        ["#[path]"]
-    );
-    // `cfg_attr` 里的 `path` 藏在参数 token 里，`macro_rules!` 体里的 `include!`
-    // 也不会作为 `Macro` 节点出现——两条都得单独扫。
-    assert_eq!(
-        smuggling_constructs("#[cfg_attr(test, path = \"../app/mod.rs\")] mod smuggled;"),
-        ["#[path]"]
-    );
-    assert_eq!(
-        smuggling_constructs("macro_rules! m { () => { include!(\"../app/x.rs\"); } }"),
-        ["include!"]
-    );
-    assert!(
-        smuggling_constructs("fn f() { let _ = include_str!(\"../app/x.rs\"); }").is_empty(),
-        "include_str! 只取字符串，不拉源码"
-    );
-    assert!(
-        smuggling_constructs("mod inner { fn f() {} }").is_empty(),
-        "普通的 mod 声明不算绕过"
-    );
-    assert!(
-        smuggling_constructs("#[doc = \"path = x.rs\"] fn f() {}").is_empty(),
-        "字符串里的 path = 不算"
-    );
+    for (source, expected) in [
+        ("fn f() { include!(\"../app/x.rs\"); }", "include!"),
+        ("#[path = \"../app/mod.rs\"] mod smuggled;", "#[path]"),
+        // `cfg_attr` 里的 `path` 藏在参数 token 里，`macro_rules!` 体里的
+        // `include!` 也不会作为 `Macro` 节点出现——两条都得单独扫。
+        (
+            "#[cfg_attr(test, path = \"../app/mod.rs\")] mod smuggled;",
+            "#[path]",
+        ),
+        (
+            "macro_rules! m { () => { include!(\"../app/x.rs\"); } }",
+            "include!",
+        ),
+        // 原始标识符是同一个东西，不能靠 `r#` 前缀混过去。
+        ("#[r#path = \"../app/mod.rs\"] mod smuggled;", "#[path]"),
+        (
+            "#[cfg_attr(test, r#path = \"../app/mod.rs\")] mod smuggled;",
+            "#[path]",
+        ),
+        (
+            "macro_rules! m { () => { r#include!(\"../app/x.rs\"); } }",
+            "include!",
+        ),
+    ] {
+        assert_eq!(smuggling_constructs(source), [expected], "{source}");
+    }
+}
+
+/// 反向：合法代码不能被误判成绕过。`path` 在宏体里是普通变量 / 匹配器参数，
+/// 在自定义属性里是普通选项，只有 `#[path]` 与 `cfg_attr` 里的 `path` 才是。
+#[test]
+fn the_smuggling_guard_does_not_flag_ordinary_path_identifiers() {
+    for source in [
+        "fn f() { let _ = include_str!(\"../app/x.rs\"); }",
+        "mod inner { fn f() {} }",
+        "#[doc = \"path = x.rs\"] fn f() {}",
+        "macro_rules! m { () => { let path = 1; } }",
+        "macro_rules! m { ($p:path = $v:expr) => { $p; }; }",
+        "#[some_attr(path = \"x\")] fn f() {}",
+        "#[doc(path = \"x\")] fn f() {}",
+    ] {
+        assert!(smuggling_constructs(source).is_empty(), "{source}");
+    }
 }
 
 /// 白名单必须真的来自 `Cargo.toml` 与 `src/lib.rs`，否则守卫会静默失效。
@@ -870,9 +1004,9 @@ fn the_layer_allowlists_are_derived_from_the_manifest_and_module_tree() {
     }
 }
 
-/// `Cargo.toml` 的依赖清单要认全各种表头写法，漏一种就是白名单少一条
-/// （守卫静默失效）。四种写法都要认：`[dependencies]`、`[dependencies.x]`、
-/// `[dev-dependencies]`、`[target.'cfg(…)'.dependencies]`（含子表）。
+/// `Cargo.toml` 的依赖清单要认全各种写法，漏一种就是白名单少一条（守卫静默
+/// 失效）：表头带空格 / 行尾注释、子表、`[target.'cfg(…)'.dependencies]`、
+/// 点号 key、跨多行的 inline table、`[build-dependencies]`。
 #[test]
 fn the_dependency_parser_understands_every_table_form() {
     let manifest = r#"
@@ -880,11 +1014,15 @@ fn the_dependency_parser_understands_every_table_form() {
 name = "demo"
 version = "0.1.0"
 
-[dependencies]
+[dependencies] # core 依赖
 # 注释里的 = 不算依赖
-serde = { version = "1", features = ["derive"] }
+serde = {
+    version = "1",
+    features = ["derive"],
+}
 "unicode-width" = "0.2"
 anyhow = "1"
+foo.workspace = true
 
 [dependencies.clap]
 version = "4"
@@ -892,7 +1030,13 @@ version = "4"
 [dev-dependencies]
 tempfile = "3"
 
-[target.'cfg(windows)'.dependencies]
+[dev-dependencies.mockall]
+version = "0.3"
+
+[ build-dependencies ]
+cc = "1"
+
+[target.'cfg(windows)'.dependencies] # windows 专属
 windows-sys = "0.59"
 
 [target.'cfg(windows)'.dependencies.winapi]
@@ -905,7 +1049,10 @@ opt-level = 3
         parse_dependency_names(manifest),
         [
             "anyhow",
+            "cc",
             "clap",
+            "foo",
+            "mockall",
             "serde",
             "tempfile",
             "unicode_width",
@@ -933,6 +1080,13 @@ fn the_fs_guard_forbids_upper_layers_and_unlisted_crates() {
         ["chrono"],
         "fs 只允许 std + anyhow"
     );
+    for other in ["use crate::app::App;", "use serde::Serialize;"] {
+        assert_eq!(
+            forbidden_references(other, &forbidden, &["fs"]).len(),
+            1,
+            "{other} 应当被拦住"
+        );
+    }
     assert!(
         forbidden_references("use anyhow::Result;", &forbidden, &["fs"]).is_empty(),
         "anyhow 在允许清单里"
@@ -966,6 +1120,9 @@ fn the_file_module_path_ignores_mod_lib_and_main() {
         file_module(&src.join("domain").join("flow").join("mod.rs")),
         ["domain", "flow"]
     );
+    assert_eq!(file_module(&src.join("domain").join("mod.rs")), ["domain"]);
+    assert_eq!(file_module(&src.join("audio").join("mod.rs")), ["audio"]);
+    assert_eq!(file_module(&src.join("theme").join("mod.rs")), ["theme"]);
     assert!(file_module(&src.join("lib.rs")).is_empty());
     assert!(file_module(&src.join("main.rs")).is_empty());
 }
