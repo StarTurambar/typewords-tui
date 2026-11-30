@@ -1098,3 +1098,56 @@ mod anchor_unit_tests {
         assert_eq!(slugs, vec!["x", "x-1", "x-2"]);
     }
 }
+
+#[cfg(test)]
+mod link_unit_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{markdown_link_targets, resolve_link};
+
+    /// 围栏代码块里的 [x](y) 是示例，不是真实链接。
+    #[test]
+    fn link_targets_skip_fenced_code_blocks() {
+        let content = "见 [a](a.md)\n\n```text\n[b](b.md)\n```\n\n![c](c.png)\n";
+        assert_eq!(
+            markdown_link_targets(content),
+            vec!["a.md".to_string(), "c.png".to_string()],
+            "围栏内的链接不应被当成真实链接"
+        );
+    }
+
+    /// 链接目标两端的空白与尖括号要去掉；空目标不产生条目。
+    #[test]
+    fn link_targets_trim_angle_brackets_and_whitespace() {
+        let content = "[a](<docs/a b.md>) [b]( docs/b.md ) [空]()";
+        assert_eq!(
+            markdown_link_targets(content),
+            vec!["docs/a b.md".to_string(), "docs/b.md".to_string()]
+        );
+    }
+
+    /// 相对链接按文档所在目录解析，/ 开头按仓库根解析；锚点与外部链接跳过。
+    #[test]
+    fn relative_and_rooted_links_resolve_against_the_document() {
+        let root = Path::new("repo");
+        let document = Path::new("repo/docs/a.md");
+        assert_eq!(
+            resolve_link(root, document, "b.md#section"),
+            Some(PathBuf::from("repo/docs/b.md"))
+        );
+        assert_eq!(
+            resolve_link(root, document, "/README.md"),
+            Some(PathBuf::from("repo/README.md"))
+        );
+        assert_eq!(
+            resolve_link(root, document, "b.md?plain=1"),
+            Some(PathBuf::from("repo/docs/b.md"))
+        );
+        assert_eq!(resolve_link(root, document, "#anchor"), None);
+        assert_eq!(
+            resolve_link(root, document, "https://example.com/a.md"),
+            None
+        );
+        assert_eq!(resolve_link(root, document, "mailto:a@b.c"), None);
+    }
+}
