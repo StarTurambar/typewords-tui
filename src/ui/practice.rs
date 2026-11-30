@@ -191,7 +191,6 @@ pub fn layout(app: &App, session: &PracticeSession, area: Rect, theme: &Theme) -
     }
 }
 
-/// 练习页的鼠标目标：底部动作按钮、词表侧栏的每一行、状态行里的「第 N 组」。
 /// 本轮最长词条的**显示列数**，决定能不能用 2 倍大字。
 ///
 /// 必须按显示宽度而不是字符数：CJK / 全角词条（用户自建词库允许）的列数是
@@ -205,6 +204,7 @@ fn longest_word_width(words: &[Word]) -> usize {
         .unwrap_or(0)
 }
 
+/// 练习页的鼠标目标：底部动作按钮、词表侧栏的每一行、状态行里的「第 N 组」。
 pub fn targets(app: &App, area: Rect) -> Vec<Target> {
     let Some(session) = app.session.as_ref() else {
         return Vec::new();
