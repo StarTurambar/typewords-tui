@@ -141,7 +141,13 @@ fn word_to_wrong_book_on_typo() {
         press(&mut app, KeyCode::Char('z'));
     }
     let wrong_count = app.boot.base.wrong_count();
-    assert!(wrong_count > 0, "输入错误后应进入错词本");
+    assert_eq!(wrong_count, 1, "输入错误后错词本应恰好记下这一个词");
+    let wrong = app.boot.base.wrong().expect("应有错词本");
+    assert_eq!(
+        wrong.words.first().map(|item| item.word.as_str()),
+        Some(word.as_str()),
+        "错词本里应是刚才输错的那个词"
+    );
 }
 
 #[test]
@@ -669,8 +675,12 @@ fn repeat_custom_count_can_be_edited_and_persists() {
     assert_eq!(settings.effective_repeat_count(), 5, "100 是自定义次数标记");
 }
 
+/// 同一场会话的 start / end 两条记录只计一次新词与复习。
+///
+/// 旧名字叫 cross_day，但两条记录用的是同一个时间戳，实际没有跨天；
+/// 真正的跨天口径由下一条用例覆盖。
 #[test]
-fn cross_day_statistics_count_once_in_today_stats() {
+fn session_start_and_end_records_count_once_in_today_stats() {
     use typewords_tui::domain::types::Statistics;
 
     let fixture = common::Fixture::new();
@@ -691,10 +701,66 @@ fn cross_day_statistics_count_once_in_today_stats() {
     dict.statistics.push(make(30_000, "end"));
 
     app.refresh_stats();
-    assert_eq!(app.today_spend, 90_000, "两天的时长都要计入");
+    assert_eq!(app.today_spend, 90_000, "同一天的时长都要计入");
     assert_eq!(app.today_new, 6, "新词计数只应算一次");
     assert_eq!(app.today_review, 4, "复习计数只应算一次");
     assert_eq!(app.today_wrong, 2, "错词计数只应算一次");
+}
+
+/// 真正跨天的会话：计数只归开始日，结束日只累计时长。
+///
+/// 用 `daily_totals_for_dict` 而不是 `refresh_stats`，避免用例依赖
+/// 「跑用例的这一刻还是不是同一天」——后者在本地午夜前后会偶发假红。
+#[test]
+fn a_session_spanning_midnight_counts_words_only_on_the_start_day() {
+    use chrono::{Local, TimeZone};
+    use typewords_tui::domain::statistics::daily_totals_for_dict;
+    use typewords_tui::domain::types::Statistics;
+
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let now = Local::now();
+    let yesterday = (now - chrono::Duration::days(1)).timestamp_millis();
+    let today = now.timestamp_millis();
+    let make = |start_date: i64, spend: i64, role: &str| Statistics {
+        start_date,
+        spend,
+        total: 10,
+        new_words: 6,
+        review: 4,
+        wrong: 2,
+        session_role: Some(role.to_string()),
+        ..Statistics::default()
+    };
+    let dict = app.boot.base.study_dict_mut().unwrap();
+    dict.statistics.push(make(yesterday, 60_000, "start"));
+    dict.statistics.push(make(today, 30_000, "end"));
+
+    let yesterday_date = Local
+        .timestamp_millis_opt(yesterday)
+        .single()
+        .expect("昨天可表示")
+        .date_naive();
+    let today_date = Local
+        .timestamp_millis_opt(today)
+        .single()
+        .expect("今天可表示")
+        .date_naive();
+    assert_ne!(yesterday_date, today_date, "构造的两条记录必须跨天");
+
+    let totals = daily_totals_for_dict(app.boot.base.study_dict().unwrap());
+    let start = totals.get(&yesterday_date).expect("开始日应有统计");
+    assert_eq!(
+        (start.spend, start.new_words, start.review, start.wrong),
+        (60_000, 6, 4, 2),
+        "开始日应带上整场会话的计数"
+    );
+    let end = totals.get(&today_date).expect("结束日应有统计");
+    assert_eq!(
+        (end.spend, end.new_words, end.review, end.wrong),
+        (30_000, 0, 0, 0),
+        "结束日只累计时长，不能重复累计新词 / 复习 / 错词"
+    );
 }
 
 #[test]
