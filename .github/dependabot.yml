@@ -29,3 +29,10 @@ updates:
       include: scope
     labels:
       - dependencies
+    ignore:
+      # dtolnay/rust-toolchain 的 tag 就是工具链版本号，不是可以随手升的依赖：
+      # 它必须与 Cargo.toml 的 rust-version 手工同步（tests/docs.rs 的
+      # msrv_is_guarded_by_ci 守着这条），机器人提的版本要么根本不存在
+      # （1.120.0 至今没有，msrv 作业直接 404），要么把 MSRV 门禁悄悄换成
+      # 别的版本。升 MSRV 时同时改 Cargo.toml 与两个 workflow，不由机器人代劳。
+      - dependency-name: "dtolnay/rust-toolchain"
