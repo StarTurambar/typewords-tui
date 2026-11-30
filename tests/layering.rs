@@ -32,7 +32,7 @@
 
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::visit::Visit;
 
@@ -528,24 +528,32 @@ fn is_colon(token: Option<&TokenTree>) -> bool {
 
 /// 按顶层逗号把 token 流切成若干项：分组里与 `<…>` 里的逗号不算。
 ///
-/// 尖括号要单独跟踪，否则 `crate::{a::<store, ui>, b}` 会把泛型参数 `ui` 当成
-/// 第二个路径项。`->` 的 `>` 会把深度夹回 0，不影响判断。
+/// 尖括号要单独跟踪，否则 `crate::{a::<store, ui>, b}` 会把泛型实参 `ui` 当成
+/// 第二个路径项。`->` / `>=` 里的 `>` 不算泛型闭合；`a > b` 这种比较运算符
+/// 与泛型在 token 层分不开，深度夹到 0 后可能多切一项——保守误报，接受。
 fn split_top_level(stream: TokenStream) -> Vec<Vec<TokenTree>> {
     let mut items = Vec::new();
     let mut current = Vec::new();
     let mut angle: isize = 0;
+    let mut previous: Option<char> = None;
     for token in stream {
-        match &token {
-            TokenTree::Punct(punct) if punct.as_char() == '<' => angle += 1,
-            TokenTree::Punct(punct) if punct.as_char() == '>' => angle = (angle - 1).max(0),
-            TokenTree::Punct(punct) if punct.as_char() == ',' && angle == 0 => {
-                if !current.is_empty() {
-                    items.push(std::mem::take(&mut current));
-                }
-                continue;
+        let punct = match &token {
+            TokenTree::Punct(punct) => Some(punct.as_char()),
+            _ => None,
+        };
+        if punct == Some(',') && angle == 0 {
+            if !current.is_empty() {
+                items.push(std::mem::take(&mut current));
             }
+            previous = punct;
+            continue;
+        }
+        match punct {
+            Some('<') => angle += 1,
+            Some('>') if !matches!(previous, Some('-') | Some('=')) => angle = (angle - 1).max(0),
             _ => {}
         }
+        previous = punct;
         current.push(token);
     }
     if !current.is_empty() {
@@ -592,10 +600,10 @@ fn smuggling_constructs(source: &str) -> Vec<String> {
                     if is_builtin_attribute(&list.path, "path") {
                         self.found.push("#[path]".to_string());
                     } else if is_builtin_attribute(&list.path, "cfg_attr") {
-                        // `#[cfg_attr(test, path = "…")]`：只看顶层属性项，
-                        // `#[cfg_attr(test, some_attr(path = "x"))]` 里的 path
-                        // 是自定义属性的选项，不报。
-                        for item in split_top_level(list.tokens.clone()) {
+                        // `#[cfg_attr(test, path = "…")]`：第一个参数是 cfg 条件，
+                        // 后面才是属性项；`#[cfg_attr(test, some_attr(path = "x"))]`
+                        // 里的 path 是自定义属性的选项，不报。
+                        for item in split_top_level(list.tokens.clone()).into_iter().skip(1) {
                             scan_attribute_body(TokenStream::from_iter(item), &mut self.found);
                         }
                     }
@@ -637,8 +645,12 @@ fn is_builtin_attribute(path: &syn::Path, name: &str) -> bool {
 
 /// 按 token 形状扫一段代码里的 `include!` 与 `#[path]` / `#[cfg_attr(…, path)]`。
 ///
-/// 只认**属性形状**（`#` 紧跟 `[ … ]`）：`macro_rules!` 体里的 `let path = 1`、
-/// 匹配器里的 `$p:path = $v:expr` 都是普通标识符，不算属性。
+/// 只认**属性形状**：`#` 紧跟一个方括号分组。`macro_rules!` 体里的 `let path = 1`、
+/// 匹配器里的 `$p:path = $v:expr`、以及宏 DSL 里的 `#( … )` / `#{ … }` 都不是属性。
+///
+/// 内层属性 `#![path]` 不在这里处理：它只能写在块 / 模块开头，而且 rustc 对内联
+/// 模块里的 `#![path]` 只报 unused attribute、对宏展开出来的内层属性直接报错，
+/// 不是能拉进源码的写法。
 fn scan_attribute_tokens(tokens: TokenStream, found: &mut Vec<String>) {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let mut index = 0;
@@ -650,8 +662,12 @@ fn scan_attribute_tokens(tokens: TokenStream, found: &mut Vec<String>) {
         }
         match &trees[index] {
             TokenTree::Punct(punct) if punct.as_char() == '#' => {
-                if let Some(TokenTree::Group(group)) = trees.get(index + 1) {
+                if let Some(TokenTree::Group(group)) = trees.get(index + 1)
+                    && group.delimiter() == Delimiter::Bracket
+                {
                     scan_attribute_body(group.stream(), found);
+                    // 属性参数里的 `include!`（自定义属性也一样）同样会拉源码。
+                    scan_attribute_tokens(group.stream(), found);
                     index += 2;
                     continue;
                 }
@@ -670,12 +686,23 @@ fn scan_attribute_body(tokens: TokenStream, found: &mut Vec<String>) {
         return;
     };
     match ident.unraw().to_string().as_str() {
-        // `#[path]` 与 `#[path = "…"]` 两种写法都算。
-        "path" => found.push("#[path]".to_string()),
-        // `cfg_attr` 的第一个参数是条件，后面每个参数都是一条属性。
+        // `#[path]` 与 `#[path = "…"]` 两种写法都算；`#[path::foo]` 是多段路径的
+        // 自定义属性宏（下一个 token 是 `::`），不算。
+        "path" => {
+            let bare = trees.len() == 1;
+            let assigned = matches!(
+                trees.get(1),
+                Some(TokenTree::Punct(punct)) if punct.as_char() == '='
+            );
+            if bare || assigned {
+                found.push("#[path]".to_string());
+            }
+        }
+        // `cfg_attr` 的第一个参数是条件（`#[cfg_attr(path, …)]` 里的 path 是自定义
+        // cfg 名，不是属性），后面每个参数才是一条属性。
         "cfg_attr" => {
             if let Some(TokenTree::Group(args)) = trees.get(1) {
-                for item in split_top_level(args.stream()) {
+                for item in split_top_level(args.stream()).into_iter().skip(1) {
                     scan_attribute_body(TokenStream::from_iter(item), found);
                 }
             }
@@ -908,16 +935,16 @@ fn the_layering_guard_resolves_relative_paths_inside_token_streams() {
         ),
         ["crate::app"]
     );
-    // 泛型实参里的逗号不能把 `ui` 切成第二个路径项。
-    assert!(
-        forbidden_references(
-            "fn f() { assert!(crate::{a::<store, ui>, b}); }",
-            DOMAIN_FORBIDDEN,
-            &["domain"]
-        )
-        .is_empty(),
-        "crate::<泛型实参> 不是路径"
-    );
+    // 泛型实参里的逗号不能把 `ui` 切成第二个路径项；`->` 的 `>` 不算泛型闭合。
+    for source in [
+        "fn f() { assert!(crate::{a::<store, ui>, b}); }",
+        "fn f() { assert!(crate::{a::<fn() -> u8, ui>, b}); }",
+    ] {
+        assert!(
+            forbidden_references(source, DOMAIN_FORBIDDEN, &["domain"]).is_empty(),
+            "crate::<泛型实参> 不是路径：{source}"
+        );
+    }
 }
 
 #[test]
@@ -1044,11 +1071,22 @@ fn the_layering_guard_rejects_include_and_path_attributes() {
         ),
         ("macro_rules! m { () => { #[path] mod x; } }", "#[path]"),
         ("some_macro!(#[path = \"../app/x.rs\"] mod x;);", "#[path]"),
-        // 属性参数里也可能藏 `include!`（属性宏展开时才看得见）。
+        // 属性参数里也可能藏 `include!`（属性宏展开时才看得见），宏体里的属性
+        // 参数同样要扫。
         (
             "#[some_attr(include!(\"../app/x.rs\"))] fn f() {}",
             "include!",
         ),
+        (
+            "macro_rules! m { () => { #[some_attr(include!(\"../app/x.rs\"))] fn f() {} } }",
+            "include!",
+        ),
+        // 嵌套 `cfg_attr` 与原始标识符照样抓。
+        (
+            "#[cfg_attr(a, cfg_attr(b, path = \"../app/x.rs\"))] mod x;",
+            "#[path]",
+        ),
+        ("#[cfg_attr(a, r#path = \"../app/x.rs\")] mod x;", "#[path]"),
     ] {
         assert_eq!(smuggling_constructs(source), [expected], "{source}");
     }
@@ -1068,8 +1106,15 @@ fn the_smuggling_guard_does_not_flag_ordinary_path_identifiers() {
         "#[doc(path = \"x\")] fn f() {}",
         // `cfg_attr` 里嵌的自定义属性同样是普通选项。
         "#[cfg_attr(test, some_attr(path = \"x\"))] fn f() {}",
+        // `cfg_attr` 的第一个参数是 cfg 条件，不是属性（宏体里的 token 形状同理）。
+        "#[cfg_attr(path, allow(dead_code))] fn f() {}",
+        "macro_rules! m { () => { #[cfg_attr(path, allow(dead_code))] fn f() {} } }",
         // 多段路径是自定义属性宏，不是内置 `#[path]`。
         "#[foo::path = \"x\"] fn f() {}",
+        "#[cfg_attr(test, path::foo = \"x\")] fn f() {}",
+        // 宏 DSL 里的 `#( … )` / `#{ … }` 不是属性。
+        "macro_rules! m { () => { #(path = \"x\"); } }",
+        "macro_rules! m { () => { #{path = \"x\"}; } }",
     ] {
         assert!(smuggling_constructs(source).is_empty(), "{source}");
     }
