@@ -45,7 +45,7 @@ typewords-tui 是从上游 [TypeWords](https://github.com/zyronon/TypeWords)（N
 | fs | `src/fs.rs` | 原子写原语（唯一临时名）与数据目录锁（`<home>/.tw.lock`）；不依赖 domain / store，两层都用它，避免成环；只允许 std + `anyhow`（测试用 `tempfile`），`tests/layering.rs` 守护 |
 | app | `src/app/` | 唯一的状态修改者，渲染入口调用 ui |
 | ui | `src/ui/` | 只读 `App`，**不得**修改状态 |
-| audio | `src/audio/` | 终端响铃、系统 TTS、有道下载 + 外部播放器；子进程不阻塞事件循环 |
+| audio | `src/audio/` | 终端响铃、系统 TTS、有道下载 + 外部播放器；子进程不阻塞事件循环；只依赖 domain 与 logging，不引入外部 crate，`tests/layering.rs` 守护 |
 | logging / crash | `src/logging.rs`、`src/crash.rs` | 运行日志（`<home>/logs/tw-<日期>.log`，追加写、保留 14 天）与 panic 崩溃报告（`crash-*.txt`，保留 30 天、无需 `RUST_BACKTRACE`）；只依赖 std + chrono + anyhow，日志写失败不影响启动 |
 | 入口/装配 | `main.rs`/`lib.rs`/`cli.rs`/`paths.rs`/`bootstrap.rs`/`backup.rs` | 参数、路径、装载、子命令、网页版备份适配 |
 
