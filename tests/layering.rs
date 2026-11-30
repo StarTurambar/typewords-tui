@@ -8,6 +8,17 @@
 //! 检查用 `syn` 解析源码，而不是手写词法扫描：早期版本把 `'` 当字符字面量
 //! 定界符，Rust 的生命周期标注（`&'a str`）会让它把两个 `'` 之间的整段代码
 //! 当成字面量丢掉——`domain/typing.rs` 只剩不到 10% 的文本真正被检查。
+//!
+//! 守卫自身也会被绕过，这几处是 issue #26 补上的：
+//!
+//! - `super` / `self` 按**文件所在模块的深度**归一，而不是当成字面量 ident。
+//!   `src/domain/mod.rs` 里的 `super::app` 是 `crate::app`；`src/theme/load.rs`
+//!   里 `mod tests` 内的 `super::super` 是 `crate::theme`（不是 `crate`）。
+//! - `include!` 与 `#[path]` 会把扫描目录之外的源码拉进来，而 `syn` 看到的只是
+//!   一个字符串字面量 / 一条 `mod` 声明——直接判红，不做内容追踪。
+//!
+//! 仍然守不住的：宏在别处定义、在受守护层里展开时，展开结果对 `syn` 不可见；
+//! 这需要编译器侧检查，不在本守卫的能力范围内。
 
 use std::path::{Path, PathBuf};
 
@@ -35,6 +46,7 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// 扫描目录下的全部 `.rs` 文件（含子目录），按路径排序。
 fn source_files(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -55,14 +67,38 @@ fn source_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// 文件所属模块在 crate 下的路径段：`src/domain/flow/mod.rs` → `["domain", "flow"]`。
+///
+/// `super` / `self` 只有相对这个路径才有意义。`mod.rs` / `lib.rs` / `main.rs`
+/// 只表示所在目录本身，不进路径。
+fn file_module(path: &Path) -> Vec<String> {
+    let relative = path.strip_prefix(repo_root().join("src")).unwrap_or(path);
+    let mut segments: Vec<String> = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if let Some(last) = segments.last_mut() {
+        *last = last.trim_end_matches(".rs").to_string();
+        if matches!(last.as_str(), "mod" | "lib" | "main") {
+            segments.pop();
+        }
+    }
+    segments
+}
+
 /// 解析源码，返回其中真正引用到的禁止依赖根（如 `crate::store`、`ratatui`）。
 ///
 /// 注释与字符串字面量里的路径会被 `syn` 自然忽略；`use` 分组、全限定路径、
 /// `extern crate` 以及宏体里的 `crate::…` 都会被检查到。
-fn forbidden_references(source: &str, forbidden: &[&str]) -> Vec<String> {
+/// `module` 是被解析文件所属模块在 crate 下的路径，用来归一 `super` / `self`。
+fn forbidden_references(source: &str, forbidden: &[&str], module: &[&str]) -> Vec<String> {
     let file = syn::parse_file(source).expect("源码必须能被 syn 解析");
     let mut visitor = ForbiddenVisitor {
         forbidden,
+        module: module
+            .iter()
+            .map(|segment| (*segment).to_string())
+            .collect(),
         found: Vec::new(),
     };
     visitor.visit_file(&file);
@@ -74,6 +110,8 @@ fn forbidden_references(source: &str, forbidden: &[&str]) -> Vec<String> {
 
 struct ForbiddenVisitor<'a> {
     forbidden: &'a [&'a str],
+    /// 当前模块在 crate 下的路径；进入内联 `mod` 时压栈、离开时弹栈。
+    module: Vec<String>,
     found: Vec<String>,
 }
 
@@ -82,6 +120,40 @@ impl ForbiddenVisitor<'_> {
         if self.forbidden.iter().any(|forbidden| *forbidden == root) {
             self.found.push(root);
         }
+    }
+
+    /// 把一段路径归一成依赖根，`crate` / `self` / `super` 都按当前模块展开。
+    ///
+    /// `super` 超出 crate 根（写了不存在的层级）时夹到根，宁可多报也不漏报。
+    fn resolve(&self, segments: &[String]) -> Option<String> {
+        let first = segments.first()?.as_str();
+        match first {
+            "crate" => segments.get(1).map(|second| format!("crate::{second}")),
+            "self" => Some(self.resolve_relative(&self.module, &segments[1..])),
+            "super" => {
+                let levels = segments
+                    .iter()
+                    .take_while(|segment| segment.as_str() == "super")
+                    .count();
+                let base = &self.module[..self.module.len().saturating_sub(levels)];
+                Some(self.resolve_relative(base, &segments[levels..]))
+            }
+            other => Some(other.to_string()),
+        }
+    }
+
+    /// `base` 是已展开的模块路径，`rest` 是它后面剩下的段。
+    fn resolve_relative(&self, base: &[String], rest: &[String]) -> String {
+        let mut root = if base.is_empty() {
+            "crate".to_string()
+        } else {
+            format!("crate::{}", base.join("::"))
+        };
+        if let Some(next) = rest.first() {
+            root.push_str("::");
+            root.push_str(next);
+        }
+        root
     }
 
     fn record_use_tree(&mut self, prefix: &mut Vec<String>, tree: &syn::UseTree) {
@@ -93,15 +165,23 @@ impl ForbiddenVisitor<'_> {
             }
             syn::UseTree::Name(name) => {
                 prefix.push(name.ident.to_string());
-                self.record(use_root(prefix));
+                if let Some(root) = self.resolve(prefix) {
+                    self.record(root);
+                }
                 prefix.pop();
             }
             syn::UseTree::Rename(rename) => {
                 prefix.push(rename.ident.to_string());
-                self.record(use_root(prefix));
+                if let Some(root) = self.resolve(prefix) {
+                    self.record(root);
+                }
                 prefix.pop();
             }
-            syn::UseTree::Glob(_) => self.record(use_root(prefix)),
+            syn::UseTree::Glob(_) => {
+                if let Some(root) = self.resolve(prefix) {
+                    self.record(root);
+                }
+            }
             syn::UseTree::Group(group) => {
                 for item in &group.items {
                     self.record_use_tree(prefix, item);
@@ -114,6 +194,7 @@ impl ForbiddenVisitor<'_> {
     ///
     /// syn 默认的 `visit_token_stream` 是空实现；宏调用（`visit_macro`）和
     /// 属性参数（`visit_meta_list`）最终都会走到这里，因此只需覆写这一处。
+    /// token 流里看不到模块层级，`super` / `self` 在这里不做展开。
     fn record_token_stream(&mut self, tokens: TokenStream) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         let mut index = 0;
@@ -135,7 +216,12 @@ impl ForbiddenVisitor<'_> {
 
 impl<'ast> Visit<'ast> for ForbiddenVisitor<'_> {
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        if let Some(root) = path_root(path) {
+        let segments: Vec<String> = path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        if let Some(root) = self.resolve(&segments) {
             self.record(root);
         }
         syn::visit::visit_path(self, path);
@@ -154,25 +240,18 @@ impl<'ast> Visit<'ast> for ForbiddenVisitor<'_> {
     fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
         self.record_token_stream(tokens.clone());
     }
-}
 
-/// 路径的依赖根：`crate::store::FileStore` → `crate::store`，`ratatui::Color` → `ratatui`。
-fn path_root(path: &syn::Path) -> Option<String> {
-    let mut segments = path.segments.iter();
-    let first = segments.next()?.ident.to_string();
-    if first != "crate" {
-        return Some(first);
-    }
-    let second = segments.next()?.ident.to_string();
-    Some(format!("crate::{second}"))
-}
-
-/// 把 `use` 树已累积的路径前缀归一成依赖根。
-fn use_root(prefix: &[String]) -> String {
-    match prefix {
-        [first, second, ..] if first.as_str() == "crate" => format!("crate::{second}"),
-        [first, ..] => first.clone(),
-        [] => String::new(),
+    /// 内联 `mod` 会改变 `super` 的含义：`src/theme/load.rs` 里的 `mod tests`
+    /// 中，`super::super` 是 `crate::theme` 而不是 `crate`。
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let inline = item.content.is_some();
+        if inline {
+            self.module.push(item.ident.to_string());
+        }
+        syn::visit::visit_item_mod(self, item);
+        if inline {
+            self.module.pop();
+        }
     }
 }
 
@@ -206,20 +285,69 @@ fn group_item_roots(stream: TokenStream) -> Vec<String> {
     roots
 }
 
-fn assert_layer_is_clean(dir: &Path, forbidden: &[&str]) {
-    let files = source_files(dir);
+/// 绕过守卫的写法：`include!` 与 `#[path]` 拉进来的文件不在扫描范围内。
+///
+/// 守卫只遍历被守护的目录 / 文件；`#[path = "../app/mod.rs"] mod smuggled;` 与
+/// `include!("../app/x.rs")` 的内容对 `syn` 只是一个字符串字面量 / 一条 `mod`
+/// 声明，扫不到——所以直接断言它们不存在，而不是假装扫过了。
+fn smuggling_constructs(source: &str) -> Vec<String> {
+    struct SmuggleVisitor {
+        found: Vec<String>,
+    }
+
+    impl<'ast> Visit<'ast> for SmuggleVisitor {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "include")
+            {
+                self.found.push("include!".to_string());
+            }
+            syn::visit::visit_macro(self, mac);
+        }
+
+        fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+            if attr.path().is_ident("path") {
+                self.found.push("#[path]".to_string());
+            }
+            syn::visit::visit_attribute(self, attr);
+        }
+    }
+
+    let file = syn::parse_file(source).expect("源码必须能被 syn 解析");
+    let mut visitor = SmuggleVisitor { found: Vec::new() };
+    visitor.visit_file(&file);
+    let mut found = visitor.found;
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn assert_layer_is_clean(path: &Path, forbidden: &[&str]) {
+    let files = source_files(path);
     assert!(
         !files.is_empty(),
         "{} 下没有找到 .rs 文件：分层守卫失效",
-        dir.display()
+        path.display()
     );
-    for path in files {
-        let text = std::fs::read_to_string(&path).expect("读源码");
-        let found = forbidden_references(&text, forbidden);
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("读源码");
+        let smuggled = smuggling_constructs(&text);
+        assert!(
+            smuggled.is_empty(),
+            "{} 里出现了 {}：这类写法会把守卫扫不到的源码拉进来，分层约束看不见它",
+            file.display(),
+            smuggled.join("、")
+        );
+        let module = file_module(&file);
+        let module: Vec<&str> = module.iter().map(String::as_str).collect();
+        let found = forbidden_references(&text, forbidden, &module);
         assert!(
             found.is_empty(),
             "{} 里出现了 {}：这一层不能依赖上层模块或终端 crate",
-            path.display(),
+            file.display(),
             found.join("、")
         );
     }
@@ -246,7 +374,7 @@ fn the_layering_guard_detects_a_forbidden_use_statement() {
         use crate::store::FileStore;
     "#;
     assert_eq!(
-        forbidden_references(source, DOMAIN_FORBIDDEN),
+        forbidden_references(source, DOMAIN_FORBIDDEN, &["domain"]),
         ["crate::store"]
     );
 }
@@ -266,7 +394,7 @@ fn the_layering_guard_sees_code_after_lifetimes_and_char_literals() {
         }
     "#;
     assert_eq!(
-        forbidden_references(source, DOMAIN_FORBIDDEN),
+        forbidden_references(source, DOMAIN_FORBIDDEN, &["domain"]),
         ["crate::store"]
     );
 }
@@ -279,14 +407,17 @@ fn the_layering_guard_ignores_comments_and_string_literals() {
         const HINT: &str = "crate::app::run";
         fn f() {}
     "#;
-    assert!(forbidden_references(source, DOMAIN_FORBIDDEN).is_empty());
+    assert!(
+        forbidden_references(source, DOMAIN_FORBIDDEN, &["domain"]).is_empty(),
+        "注释与字符串字面量不算依赖"
+    );
 }
 
 #[test]
 fn the_layering_guard_sees_grouped_imports() {
     let source = "use crate::{app, store::FileStore, ui};";
     assert_eq!(
-        forbidden_references(source, DOMAIN_FORBIDDEN),
+        forbidden_references(source, DOMAIN_FORBIDDEN, &["domain"]),
         ["crate::app", "crate::store", "crate::ui"]
     );
 }
@@ -295,7 +426,7 @@ fn the_layering_guard_sees_grouped_imports() {
 fn the_layering_guard_sees_references_inside_macros() {
     let source = "fn f() { assert!(crate::store::FileStore::new().is_ok()); }";
     assert_eq!(
-        forbidden_references(source, DOMAIN_FORBIDDEN),
+        forbidden_references(source, DOMAIN_FORBIDDEN, &["domain"]),
         ["crate::store"]
     );
 }
@@ -308,7 +439,7 @@ fn the_layering_guard_sees_references_inside_macros() {
 fn the_layering_guard_sees_references_inside_attribute_tokens() {
     let source = "#[some_attr(crate::store::FileStore)] fn f() {}";
     assert_eq!(
-        forbidden_references(source, DOMAIN_FORBIDDEN),
+        forbidden_references(source, DOMAIN_FORBIDDEN, &["domain"]),
         ["crate::store"]
     );
 }
@@ -316,14 +447,100 @@ fn the_layering_guard_sees_references_inside_attribute_tokens() {
 #[test]
 fn the_layering_guard_detects_terminal_crates() {
     assert_eq!(
-        forbidden_references("use ratatui::style::Color;", DOMAIN_FORBIDDEN),
+        forbidden_references("use ratatui::style::Color;", DOMAIN_FORBIDDEN, &["domain"]),
         ["ratatui"]
     );
     assert_eq!(
         forbidden_references(
             "fn f() -> crossterm::Result<()> { todo!() }",
-            DOMAIN_FORBIDDEN
+            DOMAIN_FORBIDDEN,
+            &["domain"]
         ),
         ["crossterm"]
+    );
+}
+
+/// `super` 必须按文件所在模块展开：`src/domain/mod.rs` 里的 `super` 就是 crate。
+#[test]
+fn the_layering_guard_resolves_super_relative_to_the_file_module() {
+    assert_eq!(
+        forbidden_references("use super::app::Screen;", DOMAIN_FORBIDDEN, &["domain"]),
+        ["crate::app"]
+    );
+    assert_eq!(
+        forbidden_references(
+            "fn f() -> super::super::store::FileStore { todo!() }",
+            DOMAIN_FORBIDDEN,
+            &["domain", "flow"]
+        ),
+        ["crate::store"]
+    );
+}
+
+/// `self` 指向文件自己的模块，不该被当成「引用了一个叫 self 的 crate」。
+#[test]
+fn the_layering_guard_resolves_self_to_the_file_module() {
+    assert!(
+        forbidden_references("use self::app::Screen;", DOMAIN_FORBIDDEN, &["domain"]).is_empty(),
+        "crate::domain::app 不是上层模块"
+    );
+}
+
+/// 内联 `mod` 会再加一层：`src/domain/article.rs` 的 `mod tests` 里
+/// `super::super` 是 `crate::domain`，`super::super::super` 才是 crate。
+#[test]
+fn the_layering_guard_counts_inline_modules_for_super() {
+    assert!(
+        forbidden_references(
+            "mod tests { use super::super::store::FileStore; }",
+            DOMAIN_FORBIDDEN,
+            &["domain", "article"]
+        )
+        .is_empty(),
+        "crate::domain::store 不是上层模块"
+    );
+    assert_eq!(
+        forbidden_references(
+            "mod tests { use super::super::super::store::FileStore; }",
+            DOMAIN_FORBIDDEN,
+            &["domain", "article"]
+        ),
+        ["crate::store"]
+    );
+}
+
+/// 真实文件里的 `super` 不能被误判：`src/theme/load.rs` 的 `mod tests` 里写
+/// `super::super::Rgb`，展开是 `crate::theme::Rgb`。
+#[test]
+fn the_layering_guard_accepts_the_relative_paths_used_in_theme() {
+    let source = r#"
+        mod tests {
+            fn rgb() -> super::super::Rgb { super::super::Rgb::new(0, 0, 0) }
+            use super::super::builtin::builtin_specs;
+        }
+    "#;
+    assert!(
+        forbidden_references(source, THEME_FORBIDDEN, &["theme", "load"]).is_empty(),
+        "crate::theme::* 不是上层模块"
+    );
+}
+
+#[test]
+fn the_layering_guard_rejects_include_and_path_attributes() {
+    assert_eq!(
+        smuggling_constructs("fn f() { include!(\"../app/x.rs\"); }"),
+        ["include!"]
+    );
+    assert_eq!(
+        smuggling_constructs("#[path = \"../app/mod.rs\"] mod smuggled;"),
+        ["#[path]"]
+    );
+    assert!(
+        smuggling_constructs("fn f() { let _ = include_str!(\"../app/x.rs\"); }").is_empty(),
+        "include_str! 只取字符串，不拉源码"
+    );
+    assert!(
+        smuggling_constructs("mod inner { fn f() {} }").is_empty(),
+        "普通的 mod 声明不算绕过"
     );
 }
