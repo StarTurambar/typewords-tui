@@ -7,6 +7,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use typewords_tui::app::{AdvFsrsRow, BoolSetting, EditTarget, SETTING_ROWS, SettingKind};
+use typewords_tui::crash::LOG_TAIL_LINES;
+use typewords_tui::domain::constants::{
+    DEFAULT_PER_DAY, GROUP_SIZE, PRACTICE_MODES, SIMPLE_WORDS, practice_mode_name,
+};
+use typewords_tui::domain::flow::BUILTIN_FLOW_MODES;
+use typewords_tui::domain::i18n::tr;
+use typewords_tui::domain::shortcut::ShortcutAction;
+use typewords_tui::domain::types::{FsrsParameters, SettingState};
+use typewords_tui::store::FileStore;
+use typewords_tui::theme::{ThemeRegistry, builtin_specs};
+use typewords_tui::ui::settings::SECTIONS;
+use typewords_tui::ui::stats::RECENT_DAYS;
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -1150,4 +1164,652 @@ mod link_unit_tests {
         );
         assert_eq!(resolve_link(root, document, "mailto:a@b.c"), None);
     }
+}
+
+// ── 可推导的计数与设置总表：由代码生成后与文档比对（issue #34）──────────────
+//
+// 这两组检查回答同一个问题：文档里写的数字 / 表格，改了代码却没改文档会不会红。
+// 判定标准是「这个数字能不能从代码算出来」：
+//
+// - 能算出来的（设置行数、快捷键动作数、内置主题数、页面数、存档份数……）一律
+//   从代码推导，文档只保留数字本身，测试负责比对；
+// - 算不出来的（60 × 20 终端下限、存档版本号、日志保留 14 / 30 天、FSRS 默认
+//   阈值这类本身就是契约的数字）继续写在文档里，改了它们属于行为变更。
+//
+// 设置项分区总表更严格：整张表的前 6 列由 SETTING_ROWS + SECTIONS +
+// SettingState::default() + EditTarget::range() 生成后逐格比对，第 7 列
+// 「作用与生效」是说明性散文，不参与比对。
+
+/// 解析一个 Rust 源文件；解析失败直接失败——守卫不能静默跳过。
+fn rust_file(path: &Path) -> syn::File {
+    let source = fs::read_to_string(path)
+        .unwrap_or_else(|err| panic!("读取 {} 失败: {err}", path.display()));
+    syn::parse_file(&source).unwrap_or_else(|err| panic!("解析 {} 失败: {err}", path.display()))
+}
+
+/// `enum` 的变体数（`Screen` 的 13 个页面就是这么数出来的）。
+fn enum_variants(file: &syn::File, name: &str) -> usize {
+    file.items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Enum(item) if item.ident == name => Some(item.variants.len()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("源码里应有 enum {name}"))
+}
+
+/// `struct` 的字段数（`ThemeColors` 的 13 个颜色 token）。
+fn struct_fields(file: &syn::File, name: &str) -> usize {
+    file.items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Struct(item) if item.ident == name => Some(item.fields.len()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("源码里应有 struct {name}"))
+}
+
+/// 顶层 `pub fn` 里以 `prefix` 开头的个数（每种弹层一个 `render_*` 入口）。
+fn pub_fn_count(file: &syn::File, prefix: &str) -> usize {
+    file.items
+        .iter()
+        .filter(|item| match item {
+            syn::Item::Fn(item) => {
+                matches!(item.vis, syn::Visibility::Public(_))
+                    && item.sig.ident.to_string().starts_with(prefix)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// `SettingState` 的具名字段名（serde 序列化后把 camelCase 还原成 snake_case）。
+fn setting_state_keys() -> Vec<String> {
+    let value = serde_json::to_value(SettingState::default()).expect("SettingState 应可序列化");
+    value
+        .as_object()
+        .expect("SettingState 应序列化成对象")
+        .keys()
+        .map(|key| camel_to_snake(key))
+        .collect()
+}
+
+fn camel_to_snake(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('_');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 已知存档份数：`doctor` 列出的清单就是全部存档。
+fn save_file_count() -> usize {
+    let home = tempfile::tempdir().expect("tempdir");
+    FileStore::new(home.path())
+        .expect("FileStore")
+        .describe_files()
+        .len()
+}
+
+fn screenshot_count(root: &Path) -> usize {
+    fs::read_dir(root.join("docs/screenshots"))
+        .expect("docs/screenshots 应存在")
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+        .count()
+}
+
+/// 内置词库 / 文章的登记条数与词条文件字节数（`assets/` 是运行期只读资源）。
+fn asset_counts(root: &Path) -> (u64, u64, String) {
+    let read = |name: &str| -> Vec<serde_json::Value> {
+        let text = fs::read_to_string(root.join("assets/list").join(name))
+            .unwrap_or_else(|err| panic!("读取 assets/list/{name} 失败: {err}"));
+        serde_json::from_str(&text)
+            .unwrap_or_else(|err| panic!("解析 assets/list/{name} 失败: {err}"))
+    };
+    let word = read("word.json")
+        .into_iter()
+        .find(|entry| entry["enName"] == "cet4")
+        .expect("word.json 应登记 cet4");
+    let article = read("article.json")
+        .into_iter()
+        .find(|entry| entry["enName"] == "nce1")
+        .expect("article.json 应登记 nce1");
+    let file = word["url"].as_str().expect("cet4 应有 url");
+    let bytes = fs::metadata(root.join("assets/dicts/en/word").join(file))
+        .expect("CET-4 词条文件应存在")
+        .len();
+    let words = word["length"].as_u64().expect("length 应是数字");
+    let articles = article["length"].as_u64().expect("length 应是数字");
+    (words, articles, thousands(bytes))
+}
+
+/// 4487640 → "4,487,640"（文档里就是这么写的）。
+fn thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[test]
+fn documented_counts_match_the_code() {
+    let root = repo_root();
+
+    let rows = SETTING_ROWS.len();
+    let actions = SETTING_ROWS
+        .iter()
+        .filter(|(_, kind)| matches!(kind, SettingKind::Action(_)))
+        .count();
+    let configs = rows - actions;
+    let sections = SECTIONS.len();
+    // 这两行不是 `SettingState` 配置项：每日词数写词典元数据，高级 FSRS 是入口行。
+    for (key, kind) in [
+        ("daily_words", SettingKind::Number(EditTarget::PerDay)),
+        ("advanced_fsrs", SettingKind::AdvancedFsrs),
+    ] {
+        assert!(
+            SETTING_ROWS.contains(&(key, kind)),
+            "{key} 的设置行类型变了，配置项计数（configs - 2）要跟着改"
+        );
+    }
+    let setting_items = configs - 2;
+    // 其中「有 UI 且生效」的项：`repeat_custom_count` 只在 `repeat_count == 100`
+    // 时参与计算，文档单列成「条件生效」。
+    const CONDITIONAL: [&str; 1] = ["repeat_custom_count"];
+    for key in CONDITIONAL {
+        assert!(
+            SETTING_ROWS.iter().any(|(row_key, _)| *row_key == key),
+            "条件生效的 {key} 已不在 SETTING_ROWS 里，文档的分类要跟着改"
+        );
+    }
+    let ui_items = setting_items - CONDITIONAL.len();
+    let fields = setting_state_keys().len();
+    let adv_rows = AdvFsrsRow::ALL.len();
+    let weights = AdvFsrsRow::WEIGHT_COUNT;
+    let shortcuts = ShortcutAction::ALL.len();
+    let themes = builtin_specs().len();
+    let tokens = struct_fields(&rust_file(&root.join("src/theme/mod.rs")), "ThemeColors");
+    let modes = PRACTICE_MODES.len();
+    let flows = BUILTIN_FLOW_MODES.len();
+    let saves = save_file_count();
+    let screens = enum_variants(&rust_file(&root.join("src/app/mod.rs")), "Screen");
+    let overlays = pub_fn_count(&rust_file(&root.join("src/ui/overlays.rs")), "render_");
+    let screenshots = screenshot_count(&root);
+    let (words, articles, bytes) = asset_counts(&root);
+    let simple = SIMPLE_WORDS.len();
+    let group = GROUP_SIZE;
+    let recent = RECENT_DAYS;
+    let tail = LOG_TAIL_LINES;
+
+    let claims: Vec<(&str, String)> = vec![
+        // 设置页：行 / 配置项 / 动作项 / 分区
+        (
+            "docs/settings.md",
+            format!("{rows} 行 = {configs} 个配置项 + {actions} 个动作项"),
+        ),
+        (
+            "docs/usage.md",
+            format!("{rows} 行（{configs} 个配置项 + {actions} 个动作项）"),
+        ),
+        (
+            "docs/architecture.md",
+            format!("{rows} 行（{configs} 配置 + {actions} 动作）"),
+        ),
+        ("docs/README.md", format!("设置页 {rows} 行")),
+        ("README.md", format!("设置页 {rows} 行")),
+        (
+            "docs/upstream-parity.md",
+            format!("{sections} 分区 {rows} 行"),
+        ),
+        (
+            "docs/upstream-parity.md",
+            format!("设置页 {rows} 行 = {sections} 个分区"),
+        ),
+        // 设置页覆盖的配置项与「有 UI 且生效」的项
+        ("docs/settings.md", format!("{setting_items} 个配置项")),
+        (
+            "docs/upstream-parity.md",
+            format!("{setting_items} 个 `SettingState` 配置项"),
+        ),
+        ("docs/settings.md", format!("有 UI 且生效（{ui_items} 项）")),
+        (
+            "docs/settings.md",
+            format!("（设置页 {ui_items} 项 + 高级 FSRS 页 4 项）"),
+        ),
+        // SettingState 具名字段
+        ("docs/settings.md", format!("{fields} 个具名字段")),
+        ("docs/persistence.md", format!("{fields} 个具名字段")),
+        ("docs/architecture.md", format!("{fields} 个具名字段")),
+        ("docs/upstream-parity.md", format!("{fields} 个具名字段")),
+        ("docs/upstream-parity.md", format!("{fields} 个字段")),
+        ("CLAUDE.md", format!("{fields} 个具名字段")),
+        // 高级 FSRS 页与权重
+        ("docs/settings.md", format!("共 **{adv_rows} 行**")),
+        ("docs/usage.md", format!("一张 {adv_rows} 行的单列表格")),
+        ("docs/settings.md", format!("{weights} 个权重")),
+        ("docs/usage.md", format!("{weights} 个权重")),
+        ("docs/upstream-parity.md", format!("{weights} 个权重")),
+        ("README.md", format!("{weights} 个权重")),
+        // 快捷键动作
+        ("docs/shortcuts.md", format!("{shortcuts} 个动作")),
+        ("docs/usage.md", format!("**{shortcuts} 个动作**")),
+        ("docs/README.md", format!("{shortcuts} 个动作")),
+        ("README.md", format!("{shortcuts} 个动作")),
+        (
+            "docs/architecture.md",
+            format!("ShortcutAction {shortcuts} 个"),
+        ),
+        // 内置主题与颜色 token
+        ("docs/themes.md", format!("内置 {themes} 套主题")),
+        ("docs/architecture.md", format!("{themes} 套内置主题")),
+        ("docs/README.md", format!("{themes} 套内置")),
+        ("README.md", format!("{themes} 套内置")),
+        ("docs/themes.md", format!("{tokens} 个颜色 token")),
+        ("docs/architecture.md", format!("{tokens} 个颜色 token")),
+        ("README.md", format!("{tokens} 个颜色 token")),
+        ("docs/README.md", format!("{tokens} token")),
+        ("docs/development.md", format!("{tokens} 个 token")),
+        // 练习模式与内置流程
+        ("docs/architecture.md", format!("{modes} 种练习模式")),
+        ("README.md", format!("{modes} 种练习模式")),
+        ("docs/usage.md", format!("### {modes} 种练习模式")),
+        ("docs/README.md", format!("{modes} 种练习模式")),
+        ("docs/settings.md", format!("练习模式 {modes} 种")),
+        ("docs/architecture.md", format!("{flows} 个内置练习流程")),
+        ("docs/usage.md", format!("{flows} 个内置流程")),
+        ("README.md", format!("{flows} 个模式有内置流程")),
+        ("docs/upstream-parity.md", format!("{flows} 个内置流程")),
+        ("docs/README.md", format!("TUI 有 {flows} 个内置流程")),
+        // 简单词表与跟写分组
+        (
+            "docs/settings.md",
+            format!("SIMPLE_WORDS` 的 {simple} 个常见词"),
+        ),
+        ("docs/persistence.md", format!("默认 {simple} 个")),
+        ("docs/usage.md", format!("{group} 词小组")),
+        ("docs/upstream-parity.md", format!("{group} 词小组")),
+        // 统计窗口与崩溃报告附带的日志行数
+        ("docs/usage.md", format!("最近 {recent} 个有记录的自然日")),
+        ("docs/usage.md", format!("最近 {tail} 行日志")),
+        ("docs/development.md", format!("最近 {tail} 行日志")),
+        ("docs/persistence.md", format!("最近 {tail} 行日志")),
+        // 存档份数
+        ("docs/persistence.md", format!("{saves} 份存档")),
+        ("docs/architecture.md", format!("{saves} 份存档")),
+        ("docs/development.md", format!("{saves} 份存档")),
+        ("docs/README.md", format!("{saves} 份存档")),
+        ("README.md", format!("{saves} 份存档")),
+        // 页面与弹层
+        ("README.md", format!("{screens} 个页面")),
+        ("docs/usage.md", format!("共 {screens} 个页面")),
+        ("docs/architecture.md", format!("{screens} 个屏幕")),
+        ("README.md", format!("{overlays} 种弹层")),
+        ("docs/usage.md", format!("{overlays} 种弹层")),
+        ("docs/architecture.md", format!("{overlays} 种弹层")),
+        ("CLAUDE.md", format!("{overlays} 种弹层")),
+        // 截图与内置资源
+        ("docs/development.md", format!("{screenshots} 张图")),
+        ("docs/development.md", format!("{words} 词，{bytes} 字节")),
+        ("docs/architecture.md", format!("{words} 词）")),
+        (
+            "docs/development.md",
+            format!("《新概念英语1》（{articles} 篇）"),
+        ),
+        ("CLAUDE.md", format!("{words} 词")),
+    ];
+
+    let mut missing = Vec::new();
+    for (document, needle) in claims {
+        let content = fs::read_to_string(root.join(document))
+            .unwrap_or_else(|err| panic!("读取 {document} 失败: {err}"));
+        if !content.contains(&needle) {
+            missing.push(format!("{document}: 找不到「{needle}」"));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "以下可推导的计数与代码不一致（改了代码就要同步改文档）：\n{}",
+        missing.join("\n")
+    );
+}
+
+/// 设置行 key → `SettingState` 字段名；`None` 表示这一行不是 `SettingState` 字段
+/// （每日词数写 `dict.json` 的词典元数据，高级 FSRS 与两个动作行是入口 / 动作）。
+fn state_field(row_key: &str) -> Option<&'static str> {
+    Some(match row_key {
+        "word_practice_mode" => "word_practice_mode",
+        "theme" => "theme",
+        "sound_type" => "sound_type",
+        "big_word" => "tui_big_word",
+        "shortcut_settings" => "shortcut_key_map",
+        "keyboard_sound" => "keyboard_sound",
+        "effect_sound" => "effect_sound",
+        "word_sound" => "word_sound",
+        "article_sound" => "article_sound",
+        "tts_source" => "tts_source",
+        "word_sound_speed" => "word_sound_speed",
+        "word_review_ratio" => "word_review_ratio",
+        "auto_random_review" => "auto_add_random_review_when_no_due",
+        "ignore_simple_word" => "ignore_simple_word",
+        "auto_next_word" => "auto_next_word",
+        "repeat_count" => "repeat_count",
+        "repeat_custom_count" => "repeat_custom_count",
+        "wait_time" => "wait_time_for_change_word",
+        "space_cooldown" => "space_cooldown_time",
+        "input_wrong_clear" => "input_wrong_clear",
+        "ignore_case" => "ignore_case",
+        "show_word_question" => "show_word_question",
+        "show_etymology" => "show_etymology_and_rel_words",
+        "show_near_word" => "show_near_word",
+        "show_usage_tips" => "show_usage_tips",
+        "fsrs_easy_limit" => "fsrs_easy_limit",
+        "fsrs_good_limit" => "fsrs_good_limit",
+        "fsrs_hard_limit" => "fsrs_hard_limit",
+        "request_retention" => "fsrsParameters.request_retention",
+        "reset_practice_progress" | "clear_all_data" | "daily_words" | "advanced_fsrs" => {
+            return None;
+        }
+        other => panic!("新增设置行 {other} 时要在 state_field 里补上对应字段"),
+    })
+}
+
+/// 文档「配置键」列。
+fn config_key_cell(row_key: &str) -> String {
+    match row_key {
+        "daily_words" => "词典元数据 `perDayStudyNumber`".to_string(),
+        "advanced_fsrs" => "`advanced_fsrs`（入口）".to_string(),
+        other => format!("`{}`", state_field(other).unwrap_or(other)),
+    }
+}
+
+/// 文档「类型」列。
+fn type_text(kind: SettingKind) -> &'static str {
+    match kind {
+        SettingKind::Mode
+        | SettingKind::Theme
+        | SettingKind::SoundType
+        | SettingKind::AudioSource => "枚举",
+        SettingKind::Bool => "布尔",
+        SettingKind::Number(EditTarget::WordSoundSpeed) => "浮点倍率",
+        SettingKind::Number(EditTarget::Retention) => "整数 %",
+        SettingKind::Number(_) => "整数",
+        SettingKind::Shortcuts | SettingKind::AdvancedFsrs => "入口",
+        SettingKind::Action(_) => "动作",
+    }
+}
+
+fn bool_text(value: bool) -> &'static str {
+    if value { "开启" } else { "关闭" }
+}
+
+/// 文档「默认值」列：全部取自 `SettingState::default()`（每日词数取词典默认）。
+fn default_text(key: &str, kind: SettingKind, defaults: &SettingState) -> String {
+    match kind {
+        SettingKind::Mode => practice_mode_name(defaults.word_practice_mode).to_string(),
+        SettingKind::Theme => ThemeRegistry::builtin().label(&defaults.theme),
+        SettingKind::SoundType => {
+            if defaults.sound_type == "uk" {
+                "英式 (uk)".to_string()
+            } else {
+                "美式 (us)".to_string()
+            }
+        }
+        SettingKind::Bool => BoolSetting::from_key(key)
+            .map(|field| bool_text(field.get(defaults)).to_string())
+            .unwrap_or_default(),
+        SettingKind::Number(target) => match target {
+            EditTarget::PerDay => DEFAULT_PER_DAY.to_string(),
+            EditTarget::Ratio => defaults.word_review_ratio.to_string(),
+            EditTarget::Repeat => defaults.repeat_count.to_string(),
+            EditTarget::RepeatCustom => match defaults.repeat_custom_count {
+                Some(value) => value.to_string(),
+                None => "空（UI 显示 1）".to_string(),
+            },
+            EditTarget::WaitMs => defaults.wait_time_for_change_word.to_string(),
+            EditTarget::SpaceCooldown => defaults.space_cooldown_time.to_string(),
+            EditTarget::EasyLimit => defaults.fsrs_easy_limit.to_string(),
+            EditTarget::GoodLimit => defaults.fsrs_good_limit.to_string(),
+            EditTarget::HardLimit => defaults.fsrs_hard_limit.to_string(),
+            EditTarget::Retention => {
+                format!(
+                    "{}",
+                    (defaults.fsrs_parameters.request_retention * 100.0).round()
+                )
+            }
+            EditTarget::WordSoundSpeed => format!("{:.1}", defaults.word_sound_speed),
+            EditTarget::MaximumInterval => {
+                format!("{}", defaults.fsrs_parameters.maximum_interval.round())
+            }
+            EditTarget::Note | EditTarget::DictName | EditTarget::Weight(_) => "—".to_string(),
+        },
+        SettingKind::AudioSource => {
+            if defaults.tts_source == "youdao" {
+                "有道发音（需网络）".to_string()
+            } else {
+                "系统 TTS".to_string()
+            }
+        }
+        SettingKind::Shortcuts | SettingKind::AdvancedFsrs | SettingKind::Action(_) => {
+            "—".to_string()
+        }
+    }
+}
+
+/// 文档「可选值 / 范围」列：数字行的区间来自 `EditTarget::range()`。
+fn range_text(kind: SettingKind) -> String {
+    match kind {
+        SettingKind::Mode => format!("{} 种模式（见下）", PRACTICE_MODES.len()),
+        SettingKind::Theme => {
+            let names: Vec<String> = builtin_specs()
+                .iter()
+                .map(|spec| spec.name.clone())
+                .collect();
+            format!("自动 / {} / 自定义", names.join(" / "))
+        }
+        SettingKind::SoundType => "美式 / 英式".to_string(),
+        SettingKind::Bool => "开启 / 关闭".to_string(),
+        SettingKind::AudioSource => "系统 TTS / 有道发音".to_string(),
+        SettingKind::Number(EditTarget::PerDay) => "1 ~ 当前词库词数".to_string(),
+        SettingKind::Number(EditTarget::WordSoundSpeed) => {
+            let (min, max) = EditTarget::WordSoundSpeed
+                .range()
+                .expect("发音倍速应有区间");
+            format!("{:.1} ~ {:.1}", min as f64 / 100.0, max as f64 / 100.0)
+        }
+        SettingKind::Number(target) => match target.range() {
+            Some((min, max)) => format!("{min} ~ {max}"),
+            None => "—".to_string(),
+        },
+        SettingKind::Shortcuts | SettingKind::AdvancedFsrs | SettingKind::Action(_) => {
+            "—".to_string()
+        }
+    }
+}
+
+/// 生成的一行：`docs/settings.md` 分区总表的前 6 列。
+struct SettingDocRow {
+    section: &'static str,
+    config_key: String,
+    label: String,
+    kind: &'static str,
+    default: String,
+    range: String,
+}
+
+/// 分区起点：`SECTIONS` 里的 key 必须真的在 `SETTING_ROWS` 里，否则这里直接失败。
+fn section_starts() -> Vec<(&'static str, usize)> {
+    SECTIONS
+        .iter()
+        .map(|(key, title)| {
+            let index = SETTING_ROWS
+                .iter()
+                .position(|(row_key, _)| row_key == key)
+                .unwrap_or_else(|| panic!("分区起点 {key} 不在 SETTING_ROWS 里"));
+            (*title, index)
+        })
+        .collect()
+}
+
+fn generated_setting_rows() -> Vec<SettingDocRow> {
+    let defaults = SettingState::default();
+    let starts = section_starts();
+    SETTING_ROWS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, (key, kind))| {
+            let section = starts
+                .iter()
+                .rev()
+                .find(|(_, start)| *start <= index)
+                .map(|(title, _)| *title)
+                .unwrap_or("");
+            SettingDocRow {
+                section,
+                config_key: config_key_cell(key),
+                label: tr(key),
+                kind: type_text(kind),
+                default: default_text(key, kind, &defaults),
+                range: range_text(kind),
+            }
+        })
+        .collect()
+}
+
+/// 从 `docs/settings.md` 的「分区总表」里取出每一行的单元格。
+fn documented_setting_rows(content: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut in_table = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("| 分区 |") {
+            in_table = true;
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        if !trimmed.starts_with('|') {
+            break;
+        }
+        let cells: Vec<String> = trimmed
+            .trim_matches('|')
+            .split('|')
+            .map(|cell| cell.trim().to_string())
+            .collect();
+        // 表头下的分隔行 `| --- | --- |`。
+        if cells
+            .iter()
+            .all(|cell| !cell.is_empty() && cell.chars().all(|ch| ch == '-'))
+        {
+            continue;
+        }
+        rows.push(cells);
+    }
+    rows
+}
+
+/// `docs/settings.md` 的分区总表必须与代码生成的结果逐格一致：手改文档会被拒绝。
+#[test]
+fn settings_table_matches_the_code() {
+    let root = repo_root();
+    let content =
+        fs::read_to_string(root.join("docs/settings.md")).expect("docs/settings.md 应存在");
+    let documented = documented_setting_rows(&content);
+    let generated = generated_setting_rows();
+
+    assert_eq!(
+        documented.len(),
+        generated.len(),
+        "docs/settings.md 分区总表应有 {} 行（与 SETTING_ROWS 一致），实际 {} 行",
+        generated.len(),
+        documented.len()
+    );
+
+    let mut mismatches = Vec::new();
+    for (index, (doc, code)) in documented.iter().zip(&generated).enumerate() {
+        let expected = [
+            (code.section.to_string(), "分区"),
+            (code.config_key.clone(), "配置键"),
+            (code.label.clone(), "界面名称"),
+            (code.kind.to_string(), "类型"),
+            (code.default.clone(), "默认值"),
+            (code.range.clone(), "可选值 / 范围"),
+        ];
+        if doc.len() != expected.len() + 1 {
+            mismatches.push(format!(
+                "第 {} 行（{}）有 {} 列，表格应有 {} 列（前 6 列参与比对）",
+                index + 1,
+                code.config_key,
+                doc.len(),
+                expected.len() + 1
+            ));
+            continue;
+        }
+        for (column, (want, name)) in expected.iter().enumerate() {
+            if &doc[column] != want {
+                mismatches.push(format!(
+                    "第 {} 行（{}）的「{}」列：文档是「{}」，代码是「{}」",
+                    index + 1,
+                    code.config_key,
+                    name,
+                    doc[column],
+                    want
+                ));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "docs/settings.md 的分区总表与代码不一致（表格由 SETTING_ROWS / SettingState::default / EditTarget::range 生成，改代码后要同步改文档）：\n{}",
+        mismatches.join("\n")
+    );
+}
+
+/// 表格里的配置键必须真的存在于模型里：`state_field` 拼错时这里会红，
+/// 而不是把错名字安静地写进文档。
+#[test]
+fn settings_table_config_keys_exist_in_the_model() {
+    let keys = setting_state_keys();
+    let fsrs_keys: Vec<String> = {
+        let value = serde_json::to_value(FsrsParameters::default()).expect("应可序列化");
+        value
+            .as_object()
+            .expect("应序列化成对象")
+            .keys()
+            .cloned()
+            .collect()
+    };
+
+    let mut missing = Vec::new();
+    for (row_key, _) in SETTING_ROWS {
+        let Some(field) = state_field(row_key) else {
+            continue;
+        };
+        if let Some(nested) = field.strip_prefix("fsrsParameters.") {
+            if !keys.iter().any(|key| key == "fsrs_parameters")
+                || !fsrs_keys.iter().any(|key| key == nested)
+            {
+                missing.push(format!("{row_key} -> {field}"));
+            }
+        } else if !keys.iter().any(|key| key == field) {
+            missing.push(format!("{row_key} -> {field}"));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "以下设置行指向了不存在的 SettingState 字段：\n{}",
+        missing.join("\n")
+    );
 }
