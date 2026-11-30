@@ -472,6 +472,10 @@ pub fn screen_action(app: &App, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('R') => Some(Action::ShortcutResetAll),
             _ => None,
         },
+        // 不可达：帮助页在上面两个 `Screen::Help` 分支里已经无条件 `return`，
+        // 键位全在那里。保留这一行只为让 match 保持穷尽——新增 `Screen` 变体时
+        // 编译器会在这里报错，逼你确认新页面走不走 `screen_action`。
+        // 想给帮助页加键，请改上面两个分支；改这里不会有任何效果。
         Screen::Help => Some(Action::HelpBack),
         Screen::Practice => None,
     }
