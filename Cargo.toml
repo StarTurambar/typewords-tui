@@ -39,7 +39,7 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 proc-macro2 = "1"
 
 # strip = "debuginfo" 而不是 true：true 会把符号表一起剥掉，发布包里的崩溃报告
