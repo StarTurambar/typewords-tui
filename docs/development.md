@@ -60,7 +60,7 @@ cargo build --release --locked     # target/release/tw（Windows 为 tw.exe）
 - `tests/layering.rs` 用 `syn` 解析源码守分层，不靠运行期约定。
 - `tests/real_assets.rs` 依赖仓库内 `assets/`，必须从仓库根运行；`tests/fsrs_parity.rs` 对着 `tests/fixtures/fsrs_golden.json` 逐条比对。
 - `tests/crash_report.rs` 与 `tests/diagnostics.rs` 涉及进程级全局状态（panic 钩子、日志），各自独立成二进制或串行执行。
-- `tests/docs.rs` 守文档的一致性：形式（相对链接、链接里的 `#锚点`、索引、版本、CHANGELOG 结构）之外还有两条语义守卫——**可推导的计数**（设置行数、快捷键动作数、主题与 token 数、页面与弹层数、存档份数、内置词库词数……）由代码推导后与文档比对；`docs/settings.md` 的**分区总表**前 6 列由 `SETTING_ROWS` + `SECTIONS` + `SettingState::default()` + `EditTarget::range()` 生成后逐格比对。改了代码没改文档，`cargo test` 会红；说明性散文仍要人看。
+- `tests/docs.rs` 守文档的一致性：形式（相对链接、链接里的 `#锚点`、索引、版本、CHANGELOG 结构）之外还有两条语义守卫——**可推导的计数**（设置行数、快捷键动作数、主题与 token 数、页面与弹层数、存档份数、内置词库词数……）由代码推导后与文档比对；`docs/settings.md` 的**分区总表**前 6 列与**高级 FSRS 页**两张表由 `SETTING_ROWS` + `SECTIONS` + `SettingState::default()` + `FsrsParameters::default()` + `fsrs::weight_bounds` + `EditTarget::range()` 生成后逐格 / 逐行比对。改了代码没改文档，`cargo test` 会红；说明性散文仍要人看。
 
 ### 4.3 测试基础设施与写法
 
@@ -159,8 +159,8 @@ cargo run --quiet --example shot -- practice 120 40 dark --plain                
 - 版本号只在 [docs/README.md](README.md) 写一次，其它文档不写「对应版本」，发版只改那一处（`CHANGELOG.md` 的版本标题是历史记录，不属于「对应版本」）。
 - 用户可见改动（按键、CLI、设置项、存档字段、主题格式、行为变化）除了改对应文档，还要在根目录 [CHANGELOG.md](../CHANGELOG.md) 的 `## [Unreleased]` 下补一条；发版时整段移到版本标题下，GitHub Release 正文由它生成。
 - `tests/docs.rs` 校验仓库根与 `docs/` 下所有 Markdown 的相对链接指向真实文件、链接里的 `#锚点` 命中目标文档的标题，要求 `docs/README.md` 登记每个文档，并校验 `CHANGELOG.md` 的格式与发布说明单源；新增、重命名文档或改标题后先改索引与链接。
-- 文档里的数字分两类。**契约数字**（终端下限 60 × 20、存档版本号、日志保留 14 / 30 天、FSRS 默认阈值与学习步进、内置流程版本号）本身就是行为约定，写死在文档里，改它们属于行为变更；**可推导的计数**（设置行数 / 配置项 / 动作项 / 分区数、`SettingState` 具名字段数、高级 FSRS 行数与权重数、快捷键动作数、内置主题与颜色 token 数、练习模式与内置流程数、存档份数、页面与弹层数、截图张数、内置词库词数与字节数、简单词表条数、跟写分组大小）一律由 `tests/docs.rs` 从代码推导后校验，文档只写数字、不写来源。给文档补这类数字时，先在 `documented_counts_match_the_code` 的 claims 表里加一行断言，否则守卫覆盖不到。
-- `docs/settings.md` 的「分区总表」不是手写的：前 6 列（分区 / 配置键 / 界面名称 / 类型 / 默认值 / 可选值 / 范围）由 `SETTING_ROWS`、`SECTIONS`、`SettingState::default()`、`EditTarget::range()` 生成后逐格比对，只有第 7 列「作用与生效」是散文。新增设置行时，行本身加进 `SETTING_ROWS`、字段映射补进 `tests/docs.rs` 的 `state_field`（漏了会直接失败），再按生成的默认值与区间补表格。
+- 文档里的数字分两类。**契约数字**（终端下限 60 × 20、存档版本号、日志保留 14 / 30 天、内置流程版本号、事件轮询 100 ms 与 Toast 3.2 秒这类节奏参数）本身就是行为约定，写死在文档里，改它们属于行为变更；**可推导的计数与默认值**（设置行数 / 配置项 / 动作项 / 分区数与各分区行数、`SettingState` 具名字段数、高级 FSRS 行数与权重数、快捷键动作数、内置主题与颜色 token 数、练习模式与内置流程数、存档份数、页面与弹层数、截图张数、内置词库词数与字节数、简单词表条数、跟写分组大小、统计窗口与崩溃日志行数，以及 FSRS 的阈值 / 留存率 / 权重默认值与合法区间、学习与重学步进的默认串）一律由 `tests/docs.rs` 从代码推导后校验，文档只写数字、不写来源。给文档补这类数字时，先在 `documented_counts_match_the_code` 的 claims 表里加一行断言，否则守卫覆盖不到。
+- `docs/settings.md` 的表格不是手写的：「分区总表」前 6 列（分区 / 配置键 / 界面名称 / 类型 / 默认值 / 可选值 / 范围，第 7 列「作用与生效」是散文）由 `SETTING_ROWS`、`SECTIONS`、`SettingState::default()`、`EditTarget::range()` 生成后逐格比对；「高级 FSRS 页」两张表的默认值与合法区间由 `FsrsParameters::default()`、`default_w()`、`fsrs::weight_bounds`、`EditTarget::range()` 生成后逐行比对。新增设置行时，行本身加进 `SETTING_ROWS`、字段映射补进 `tests/docs.rs` 的 `state_field`（漏了会直接失败），再按生成的默认值与区间补表格。
 - 引用源码只写路径与符号名，不写行号；改界面后按第 6 节重新生成截图，不要手工截图或缩放。
 
 ## 11. 常见开发问题

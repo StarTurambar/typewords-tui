@@ -7,12 +7,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use typewords_tui::app::{AdvFsrsRow, BoolSetting, EditTarget, SETTING_ROWS, SettingKind};
+use typewords_tui::app::{
+    AdvFsrsRow, BoolSetting, EditTarget, SETTING_ROWS, SettingKind, weight_label, weight_text,
+};
 use typewords_tui::crash::LOG_TAIL_LINES;
 use typewords_tui::domain::constants::{
     DEFAULT_PER_DAY, GROUP_SIZE, PRACTICE_MODES, SIMPLE_WORDS, practice_mode_name,
 };
 use typewords_tui::domain::flow::BUILTIN_FLOW_MODES;
+use typewords_tui::domain::fsrs::{default_w, weight_bounds};
 use typewords_tui::domain::i18n::tr;
 use typewords_tui::domain::shortcut::ShortcutAction;
 use typewords_tui::domain::types::{FsrsParameters, SettingState};
@@ -1347,6 +1350,40 @@ fn documented_counts_match_the_code() {
     let overlays = pub_fn_count(&rust_file(&root.join("src/ui/overlays.rs")), "render_");
     let screenshots = screenshot_count(&root);
     let (words, articles, bytes) = asset_counts(&root);
+    // 高级 FSRS 页里「有 UI 且生效」的项：数值 / 开关行（21 个权重按一组、
+    // 恢复默认行不算）。
+    let adv_items = adv_rows - weights - 1;
+    // 分区分布（通用 5 行 → 音频 6 行 → …）同样跟着 SETTING_ROWS 走。
+    let generated = generated_setting_rows();
+    let section_chain = SECTIONS
+        .iter()
+        .map(|(_, title)| {
+            let count = generated.iter().filter(|row| row.section == *title).count();
+            format!("{title}（{count} 行）")
+        })
+        .collect::<Vec<_>>()
+        .join("→ ");
+    // FSRS 阈值与发音倍速的散文里也重复了同一组数字。
+    let fsrs = SettingState::default();
+    let (easy, good, hard) = (
+        fsrs.fsrs_easy_limit,
+        fsrs.fsrs_good_limit,
+        fsrs.fsrs_hard_limit,
+    );
+    let (speed_min, speed_max) = EditTarget::WordSoundSpeed
+        .range()
+        .expect("发音倍速应有区间");
+    // 仍需手改的两个步进列表：默认值同样是代码里的常量。
+    let quote = '"';
+    let steps = |list: &[String]| {
+        let items: Vec<String> = list
+            .iter()
+            .map(|step| format!("{quote}{step}{quote}"))
+            .collect();
+        format!("[{}]", items.join(", "))
+    };
+    let learning_steps = steps(&fsrs.fsrs_parameters.learning_steps);
+    let relearning_steps = steps(&fsrs.fsrs_parameters.relearning_steps);
     let simple = SIMPLE_WORDS.len();
     let group = GROUP_SIZE;
     let recent = RECENT_DAYS;
@@ -1385,7 +1422,26 @@ fn documented_counts_match_the_code() {
         ("docs/settings.md", format!("有 UI 且生效（{ui_items} 项）")),
         (
             "docs/settings.md",
-            format!("（设置页 {ui_items} 项 + 高级 FSRS 页 4 项）"),
+            format!("（设置页 {ui_items} 项 + 高级 FSRS 页 {adv_items} 项）"),
+        ),
+        // 分区分布与设置页总数是同一份 SETTING_ROWS
+        ("docs/settings.md", section_chain),
+        // 散文里重复的 FSRS 阈值与发音倍速
+        ("docs/settings.md", format!("默认 {easy} / {good} / {hard}")),
+        ("docs/settings.md", format!("默认 {}~{} 次", easy + 1, good)),
+        ("docs/settings.md", format!("默认 {}~{} 次", good + 1, hard)),
+        ("docs/settings.md", format!("{} 次及以上", hard + 1)),
+        (
+            "docs/settings.md",
+            format!("设置页可调 {speed_min} ~ {speed_max}"),
+        ),
+        (
+            "docs/settings.md",
+            format!("| `learning_steps` | `{learning_steps}` |"),
+        ),
+        (
+            "docs/settings.md",
+            format!("| `relearning_steps` | `{relearning_steps}` |"),
         ),
         // SettingState 具名字段
         ("docs/settings.md", format!("{fields} 个具名字段")),
@@ -1461,7 +1517,8 @@ fn documented_counts_match_the_code() {
         // 截图与内置资源
         ("docs/development.md", format!("{screenshots} 张图")),
         ("docs/development.md", format!("{words} 词，{bytes} 字节")),
-        ("docs/architecture.md", format!("{words} 词）")),
+        ("docs/architecture.md", format!("CET4_T.json（{words} 词）")),
+        ("docs/architecture.md", format!("CET-4（{words} 词）")),
         (
             "docs/development.md",
             format!("《新概念英语1》（{articles} 篇）"),
@@ -1565,9 +1622,11 @@ fn default_text(key: &str, kind: SettingKind, defaults: &SettingState) -> String
                 "美式 (us)".to_string()
             }
         }
-        SettingKind::Bool => BoolSetting::from_key(key)
-            .map(|field| bool_text(field.get(defaults)).to_string())
-            .unwrap_or_default(),
+        SettingKind::Bool => {
+            let field = BoolSetting::from_key(key)
+                .unwrap_or_else(|| panic!("布尔设置行 {key} 缺 BoolSetting 映射"));
+            bool_text(field.get(defaults)).to_string()
+        }
         SettingKind::Number(target) => match target {
             EditTarget::PerDay => DEFAULT_PER_DAY.to_string(),
             EditTarget::Ratio => defaults.word_review_ratio.to_string(),
@@ -1811,5 +1870,95 @@ fn settings_table_config_keys_exist_in_the_model() {
         missing.is_empty(),
         "以下设置行指向了不存在的 SettingState 字段：\n{}",
         missing.join("\n")
+    );
+}
+
+/// 高级 FSRS 子页两张表格里的行（「行 / 默认值 / 范围」列），全部由代码生成。
+///
+/// 默认值来自 `FsrsParameters::default()` 与 `default_w()`，区间来自
+/// `EditTarget::range()` 与 `fsrs::weight_bounds`——与调度器实际夹取的是同一份。
+fn generated_adv_fsrs_rows() -> Vec<String> {
+    let defaults = FsrsParameters::default();
+    let mut rows = Vec::new();
+
+    let (retention_min, retention_max) = EditTarget::Retention.range().expect("留存率应有区间");
+    rows.push(format!(
+        "| {} | {}%（文件内 `{}`） | {retention_min} ~ {retention_max}（%） |",
+        tr("request_retention"),
+        (defaults.request_retention * 100.0).round() as i64,
+        weight_text(defaults.request_retention),
+    ));
+    let (interval_min, interval_max) = EditTarget::MaximumInterval
+        .range()
+        .expect("最大间隔应有区间");
+    rows.push(format!(
+        "| {} | {} | {interval_min} ~ {interval_max} |",
+        tr("maximum_interval"),
+        defaults.maximum_interval.round() as i64,
+    ));
+    rows.push(format!(
+        "| {} | {} | 开启 / 关闭 |",
+        tr("enable_fuzz"),
+        bool_text(defaults.enable_fuzz),
+    ));
+    rows.push(format!(
+        "| {} | {} | 开启 / 关闭 |",
+        tr("enable_short_term"),
+        bool_text(defaults.enable_short_term),
+    ));
+
+    let weights = default_w();
+    assert_eq!(
+        weights.len(),
+        AdvFsrsRow::WEIGHT_COUNT,
+        "默认权重个数应与高级 FSRS 页的权重行数一致"
+    );
+    for (index, default_value) in weights.iter().enumerate() {
+        let (min, max) = weight_bounds(&defaults, index);
+        // 区间尾注是散文：w[17] / w[18] 的上限随重学步数收紧，w[19] 的下限随
+        // 短期调度开关放宽，数字部分仍由 weight_bounds 生成。
+        let suffix = match index {
+            17 => "（重学步数多于一步时上限更小）",
+            18 => "（同上）",
+            19 => "（关闭短期调度时下限为 0）",
+            _ => "",
+        };
+        rows.push(format!(
+            "| `w[{index}]` | {} | {} | {} ~ {}{suffix} |",
+            weight_label(index),
+            weight_text(*default_value),
+            weight_text(min),
+            weight_text(max),
+        ));
+    }
+    rows
+}
+
+/// `docs/settings.md` 高级 FSRS 子页的默认值与合法区间必须与代码一致。
+#[test]
+fn advanced_fsrs_tables_match_the_code() {
+    let root = repo_root();
+    let content =
+        fs::read_to_string(root.join("docs/settings.md")).expect("docs/settings.md 应存在");
+    let rows = generated_adv_fsrs_rows();
+    assert_eq!(
+        rows.len(),
+        4 + AdvFsrsRow::WEIGHT_COUNT,
+        "高级 FSRS 子页应有 4 个数值 / 开关行 + {} 个权重行",
+        AdvFsrsRow::WEIGHT_COUNT
+    );
+
+    let missing: Vec<&String> = rows
+        .iter()
+        .filter(|row| !content.contains(row.as_str()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "docs/settings.md 的高级 FSRS 表格与代码不一致（默认值来自 FsrsParameters::default / default_w，区间来自 EditTarget::range / fsrs::weight_bounds）：\n{}",
+        missing
+            .iter()
+            .map(|row| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }
