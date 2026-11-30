@@ -169,10 +169,6 @@ impl Fixture {
     }
 }
 
-/// 与 [`Fixture::cli`] 同一份缺省值，但指向调用方给定的数据目录 / 资源目录。
-///
-/// 真实资源用例不经过 `Fixture`（它自己建临时 home），共用这一份可以避免
-/// `Cli` 字面量在两处各写一遍、加字段时漏改其中一处。
 /// 仓库内置资源目录；缺失时直接失败（真实资源守卫不能静默跳过）。
 ///
 /// 用 `CARGO_MANIFEST_DIR` 而不是 `locate_assets(None)`：后者受 CWD 与
@@ -188,6 +184,10 @@ pub fn repo_assets() -> PathBuf {
     assets
 }
 
+/// 与 [`Fixture::cli`] 同一份缺省值，但指向调用方给定的数据目录 / 资源目录。
+///
+/// 真实资源用例不经过 `Fixture`（它自己建临时 home），共用这一份可以避免
+/// `Cli` 字面量在两处各写一遍、加字段时漏改其中一处。
 pub fn cli_for(paths: Paths) -> Cli {
     Cli {
         assets: Some(paths.assets),
