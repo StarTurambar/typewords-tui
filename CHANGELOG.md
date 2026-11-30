@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-30
+
+以「界面不再做重复劳动、出问题能看见」为主的一版：词条排序改成只在内存里生效，词条页的搜索过滤、统计页与主页的按日聚合、无到期复习时的随机补充都不再每帧重跑一遍全量；`tw doctor` 新增音频可用性检查，朗读链路的几处静默失败（音色选不到、TTS 程序缺失、`espeak-ng` 缺失）改为可见告警或自动降级。修复侧还包括 Windows 上 PowerShell 5.1 重定向导出的备份无法导入、Unix 上朗读累积僵尸进程、时钟回拨期间日志无限堆积、有道发音临时文件跨实例互踩等问题；依赖清单同时收紧，6 个 crate 退出构建图。存档格式不变（`dict.json` v4、`setting.json` v23、`practice-word.json` v2、`practice-article.json` v1），与 0.4.2 互通。
+
 ### 新增
 
 - **`tw doctor` 报告音频可用性**：此前它只报路径、词库、存档与主题，朗读没声音时无从判断是「设置关掉了」还是「系统里根本没有 TTS 程序」。现在多一段「音频」：系统 TTS 走哪个程序（Windows `powershell` / macOS `say` / Linux `espeak-ng` 或回退的 `spd-say`）或缺什么，以及有道发音的解释器、`curl` 与播放器是否齐全。纯 PATH 探测，不起进程、不联网、不取锁。
@@ -260,7 +264,8 @@
 - **断点续练**：练习游标写入 `practice-word.json`，重启后恢复到同一词、同一阶段。
 - **命令行**：`tw doctor` / `tw task` / `tw import-dict`，以及 `--assets` / `--home` / `--dict` / `--mode` / `--theme` / `--seed` / `--reset-practice`。
 
-[Unreleased]: https://github.com/StarTurambar/typewords-tui/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/StarTurambar/typewords-tui/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/StarTurambar/typewords-tui/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/StarTurambar/typewords-tui/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/StarTurambar/typewords-tui/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/StarTurambar/typewords-tui/compare/v0.3.3...v0.4.0
