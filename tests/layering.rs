@@ -1,4 +1,4 @@
-//! 分层约束：领域层与主题层不能依赖上层模块。
+//! 分层约束：领域层、主题层、底层工具与音频层不能依赖上层模块。
 //!
 //! `src/domain/` 必须与终端无关，也不能依赖 `app`/`ui`/`store`/`theme`——
 //! 这样它才能被单测与 `tw task` 直接复用。早期的自建词典功能让
@@ -16,6 +16,10 @@
 //!   里 `mod tests` 内的 `super::super` 是 `crate::theme`（不是 `crate`）。
 //! - `include!` 与 `#[path]` 会把扫描目录之外的源码拉进来，而 `syn` 看到的只是
 //!   一个字符串字面量 / 一条 `mod` 声明——直接判红，不做内容追踪。
+//! - `fs` 与 `audio` 用「只允许白名单」的形式守护：crate 顶层模块取自
+//!   `src/lib.rs`、外部 crate 取自 `Cargo.toml`，新增模块 / 依赖会自动进入
+//!   禁止清单，不必手工同步（`domain` / `theme` 仍用显式禁止清单，语义是
+//!   「只不许这几个上层模块」）。
 //!
 //! 仍然守不住的：宏在别处定义、在受守护层里展开时，展开结果对 `syn` 不可见；
 //! 这需要编译器侧检查，不在本守卫的能力范围内。
@@ -38,6 +42,18 @@ const DOMAIN_FORBIDDEN: &[&str] = &[
 /// theme 只处理“主题是什么”，渲染与状态都在上层。
 const THEME_FORBIDDEN: &[&str] = &["crate::app", "crate::ui", "ratatui", "crossterm"];
 
+/// `fs` 是 domain 与 store 的公共底座，成环代价最高：只允许 std + `anyhow`。
+///
+/// `tempfile` 是 dev-dependency，只在 `#[cfg(test)]` 里用；守卫不区分测试代码。
+const FS_ALLOWED_MODULES: &[&str] = &["fs"];
+const FS_ALLOWED_CRATES: &[&str] = &["anyhow", "tempfile"];
+
+/// audio 只碰 domain 的设置与 logging，不回头依赖上层。
+///
+/// 与 `fs` 同理，`tempfile` 只出现在测试里。
+const AUDIO_ALLOWED_MODULES: &[&str] = &["audio", "domain", "logging"];
+const AUDIO_ALLOWED_CRATES: &[&str] = &["tempfile"];
+
 /// 仓库根：用 `CARGO_MANIFEST_DIR` 定位，不依赖 `cargo test` 的 CWD。
 ///
 /// 旧实现用相对路径 `src/domain`：IDE / `--manifest-path` 下 CWD 不在包根时
@@ -46,8 +62,8 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// 扫描目录下的全部 `.rs` 文件（含子目录），按路径排序。
-fn source_files(dir: &Path) -> Vec<PathBuf> {
+/// 扫描目标既可以是目录，也可以是单个文件（`src/fs.rs` 是一个文件模块）。
+fn source_files(path: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -62,7 +78,11 @@ fn source_files(dir: &Path) -> Vec<PathBuf> {
         }
     }
     let mut out = Vec::new();
-    walk(dir, &mut out);
+    if path.is_file() {
+        out.push(path.to_path_buf());
+    } else {
+        walk(path, &mut out);
+    }
     out.sort();
     out
 }
@@ -84,6 +104,89 @@ fn file_module(path: &Path) -> Vec<String> {
         }
     }
     segments
+}
+
+/// `src/lib.rs` 里的 crate 顶层模块名（`pub mod fs;` → `fs`）。
+///
+/// 白名单式守卫靠它反推「哪些模块不许用」：新增一个顶层模块，`fs` / `audio`
+/// 的禁止清单自动多一条，不会留一个静默的洞。
+fn crate_modules() -> Vec<String> {
+    let text = std::fs::read_to_string(repo_root().join("src").join("lib.rs")).expect("读 lib.rs");
+    let file = syn::parse_file(&text).expect("lib.rs 必须能被 syn 解析");
+    let mut modules: Vec<String> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Mod(item_mod) => Some(item_mod.ident.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        modules.iter().any(|module| module == "domain")
+            && modules.iter().any(|module| module == "fs"),
+        "lib.rs 里没有 mod 声明：分层守卫失效"
+    );
+    modules.sort();
+    modules
+}
+
+/// `Cargo.toml` 里声明的全部依赖名（含 dev-dependencies），`-` 归一成 `_`。
+///
+/// 白名单式守卫靠它反推「哪些外部 crate 不许用」：新增一个依赖，`fs` / `audio`
+/// 的禁止清单自动多一条。
+fn declared_dependencies() -> Vec<String> {
+    let text = std::fs::read_to_string(repo_root().join("Cargo.toml")).expect("读 Cargo.toml");
+    let mut names = Vec::new();
+    let mut in_dependencies = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_dependencies = matches!(
+                line,
+                "[dependencies]" | "[dev-dependencies]" | "[build-dependencies]"
+            );
+            continue;
+        }
+        // 注释里也可能出现 `=`，且中文说明整体算 `is_alphanumeric`，先剔掉。
+        if !in_dependencies || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, _)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        // 依赖项的续行（features 数组里的 `"crossterm",`）不是合法名字，直接跳过。
+        if !name.is_empty()
+            && name
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-')
+        {
+            names.push(name.replace('-', "_"));
+        }
+    }
+    assert!(
+        names.iter().any(|name| name == "anyhow"),
+        "Cargo.toml 依赖解析失败：分层守卫失效"
+    );
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 白名单反推出的禁止清单：crate 里除白名单外的全部顶层模块 + 全部外部 crate。
+fn forbidden_outside(allowed_modules: &[&str], allowed_crates: &[&str]) -> Vec<String> {
+    let mut forbidden: Vec<String> = crate_modules()
+        .into_iter()
+        .filter(|module| !allowed_modules.contains(&module.as_str()))
+        .map(|module| format!("crate::{module}"))
+        .collect();
+    forbidden.extend(
+        declared_dependencies()
+            .into_iter()
+            .filter(|name| !allowed_crates.contains(&name.as_str())),
+    );
+    forbidden.sort();
+    forbidden
 }
 
 /// 解析源码，返回其中真正引用到的禁止依赖根（如 `crate::store`、`ratatui`）。
@@ -363,6 +466,22 @@ fn the_theme_layer_does_not_depend_on_upper_layers() {
     assert_layer_is_clean(&repo_root().join("src").join("theme"), THEME_FORBIDDEN);
 }
 
+/// `fs` 是 domain 与 store 的公共底座：只允许 std + `anyhow`，不许回头调 store。
+#[test]
+fn the_fs_layer_only_depends_on_std_and_anyhow() {
+    let forbidden = forbidden_outside(FS_ALLOWED_MODULES, FS_ALLOWED_CRATES);
+    let forbidden: Vec<&str> = forbidden.iter().map(String::as_str).collect();
+    assert_layer_is_clean(&repo_root().join("src").join("fs.rs"), &forbidden);
+}
+
+/// audio 只碰 domain 的设置与 logging。
+#[test]
+fn the_audio_layer_only_depends_on_domain_and_logging() {
+    let forbidden = forbidden_outside(AUDIO_ALLOWED_MODULES, AUDIO_ALLOWED_CRATES);
+    let forbidden: Vec<&str> = forbidden.iter().map(String::as_str).collect();
+    assert_layer_is_clean(&repo_root().join("src").join("audio"), &forbidden);
+}
+
 /// 守卫自身必须有回归测试：`use crate::store::X;` 要被识别出来。
 ///
 /// 这条用例针对早期版本的真实缺陷——把 `'` 当字符字面量定界符，
@@ -543,4 +662,66 @@ fn the_layering_guard_rejects_include_and_path_attributes() {
         smuggling_constructs("mod inner { fn f() {} }").is_empty(),
         "普通的 mod 声明不算绕过"
     );
+}
+
+/// 白名单必须真的来自 `Cargo.toml` 与 `src/lib.rs`，否则守卫会静默失效。
+#[test]
+fn the_layer_allowlists_are_derived_from_the_manifest_and_module_tree() {
+    let modules = crate_modules();
+    for expected in ["audio", "domain", "fs", "logging", "store", "ui"] {
+        assert!(
+            modules.iter().any(|module| module == expected),
+            "lib.rs 缺 {expected}"
+        );
+    }
+    let dependencies = declared_dependencies();
+    for expected in [
+        "anyhow",
+        "ratatui",
+        "serde",
+        "serde_json",
+        "tempfile",
+        "unicode_width",
+    ] {
+        assert!(
+            dependencies.iter().any(|name| name == expected),
+            "Cargo.toml 依赖清单缺 {expected}"
+        );
+    }
+}
+
+/// 反推出来的禁止清单要能真的拦住违规：否则「白名单」只是一张空表。
+#[test]
+fn the_fs_guard_forbids_upper_layers_and_unlisted_crates() {
+    let forbidden = forbidden_outside(FS_ALLOWED_MODULES, FS_ALLOWED_CRATES);
+    let forbidden: Vec<&str> = forbidden.iter().map(String::as_str).collect();
+    assert_eq!(
+        forbidden_references(
+            "fn f() { crate::store::FileStore::new(); }",
+            &forbidden,
+            &["fs"]
+        ),
+        ["crate::store"]
+    );
+    assert_eq!(
+        forbidden_references("use chrono::Utc;", &forbidden, &["fs"]),
+        ["chrono"],
+        "fs 只允许 std + anyhow"
+    );
+    assert!(
+        forbidden_references("use anyhow::Result;", &forbidden, &["fs"]).is_empty(),
+        "anyhow 在允许清单里"
+    );
+    assert!(
+        forbidden_references("use std::path::Path;", &forbidden, &["fs"]).is_empty(),
+        "std 永远允许"
+    );
+}
+
+/// `fs.rs` 是单个文件模块：`source_files` 必须能直接吃文件。
+#[test]
+fn the_source_scan_accepts_a_single_file() {
+    let files = source_files(&repo_root().join("src").join("fs.rs"));
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("fs.rs"));
 }
