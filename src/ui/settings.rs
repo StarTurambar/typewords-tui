@@ -8,7 +8,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{Action, App, ConfirmAction, EditTarget, SETTING_ROWS, SettingKind};
+use crate::app::{Action, App, BoolSetting, ConfirmAction, EditTarget, SETTING_ROWS, SettingKind};
 use crate::domain::constants::practice_mode_name;
 use crate::domain::i18n::tr;
 use crate::ui::shell::{self, Nav};
@@ -17,7 +17,10 @@ use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, display_width, fit_text};
 
 /// 分区起点：设置项 key -> 分区标题。顺序即展示顺序。
-const SECTIONS: &[(&str, &str)] = &[
+///
+/// 分区数（7）与每行所属分区都从这里推导：`tests/docs.rs` 用它与
+/// `SETTING_ROWS` 生成 `docs/settings.md` 的分区总表（issue #34）。
+pub const SECTIONS: &[(&str, &str)] = &[
     ("word_practice_mode", "通用"),
     ("keyboard_sound", "音频"),
     ("daily_words", "复习"),
@@ -287,24 +290,7 @@ fn action_hint(action: ConfirmAction, theme: &Theme) -> (String, Color) {
 }
 
 fn setting_bool(app: &App, key: &str) -> bool {
-    let settings = &app.boot.settings;
-    match key {
-        "auto_random_review" => settings.auto_add_random_review_when_no_due,
-        "ignore_simple_word" => settings.ignore_simple_word,
-        "auto_next_word" => settings.auto_next_word,
-        "input_wrong_clear" => settings.input_wrong_clear,
-        "ignore_case" => settings.ignore_case,
-        "show_word_question" => settings.show_word_question,
-        "show_etymology" => settings.show_etymology_and_rel_words,
-        "show_near_word" => settings.show_near_word,
-        "show_usage_tips" => settings.show_usage_tips,
-        "big_word" => settings.tui_big_word,
-        "keyboard_sound" => settings.keyboard_sound,
-        "effect_sound" => settings.effect_sound,
-        "word_sound" => settings.word_sound,
-        "article_sound" => settings.article_sound,
-        _ => false,
-    }
+    BoolSetting::from_key(key).is_some_and(|field| field.get(&app.boot.settings))
 }
 
 fn number_text(target: EditTarget, value: i64) -> String {

@@ -16,7 +16,7 @@ use crate::bootstrap::{self, Bootstrapped};
 use crate::cli::{self, Cli};
 use chrono::Datelike;
 
-use crate::domain::constants::REVIEW_RATIO_MAX;
+use crate::domain::constants::{DEFAULT_PER_DAY, REVIEW_RATIO_MAX};
 use crate::domain::flow::PracticeStepTemplateId;
 use crate::domain::flow::get_flow_config;
 use crate::domain::flow::navigator::{Notice, NoticeLevel};
@@ -276,6 +276,32 @@ pub enum EditTarget {
     Weight(usize),
 }
 
+impl EditTarget {
+    /// 数字行的合法区间（设置页输入按此夹取）。
+    ///
+    /// 区间只在这里定义一次：`App::apply_number_value` 用它夹取，
+    /// `tests/docs.rs` 用它生成 `docs/settings.md` 的「可选值 / 范围」列，
+    /// 所以改上限时文档测试会跟着变红（issue #34）。
+    ///
+    /// `PerDay` 的上限是「当前词库词数」、随词库变化，`Note` / `DictName` /
+    /// `Weight` 各自走文本输入或 `weight_bounds`，都不给固定区间。
+    pub fn range(self) -> Option<(i64, i64)> {
+        match self {
+            EditTarget::Ratio => Some((0, REVIEW_RATIO_MAX)),
+            EditTarget::Repeat | EditTarget::RepeatCustom => Some((1, 100)),
+            EditTarget::WaitMs | EditTarget::SpaceCooldown => Some((0, 10_000)),
+            EditTarget::EasyLimit | EditTarget::GoodLimit | EditTarget::HardLimit => Some((0, 20)),
+            EditTarget::Retention => Some((50, 99)),
+            EditTarget::WordSoundSpeed => Some((50, 300)),
+            EditTarget::MaximumInterval => Some((1, crate::domain::fsrs::MAX_INTERVAL_DAYS as i64)),
+            EditTarget::PerDay
+            | EditTarget::Note
+            | EditTarget::DictName
+            | EditTarget::Weight(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EditState {
     pub target: EditTarget,
@@ -377,6 +403,93 @@ pub const SETTING_ROWS: &[(&str, SettingKind)] = &[
         SettingKind::Action(ConfirmAction::ClearAllData),
     ),
 ];
+
+/// 布尔型设置行的字段映射。
+///
+/// 「设置行 key → `SettingState` 字段」只在这里写一次：设置页显示
+/// （`ui::settings`）、切换（`App::toggle_setting_bool`）与文档生成
+/// （`tests/docs.rs` 的 `docs/settings.md` 默认值列）共用同一份映射，
+/// 新增布尔行时不会出现三处各写一份、漏改其中一处的情况。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoolSetting {
+    AutoRandomReview,
+    IgnoreSimpleWord,
+    AutoNextWord,
+    InputWrongClear,
+    IgnoreCase,
+    ShowWordQuestion,
+    ShowEtymology,
+    ShowNearWord,
+    ShowUsageTips,
+    BigWord,
+    KeyboardSound,
+    EffectSound,
+    WordSound,
+    ArticleSound,
+}
+
+impl BoolSetting {
+    /// 按设置行 key 查字段；不是布尔行返回 `None`。
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "auto_random_review" => Self::AutoRandomReview,
+            "ignore_simple_word" => Self::IgnoreSimpleWord,
+            "auto_next_word" => Self::AutoNextWord,
+            "input_wrong_clear" => Self::InputWrongClear,
+            "ignore_case" => Self::IgnoreCase,
+            "show_word_question" => Self::ShowWordQuestion,
+            "show_etymology" => Self::ShowEtymology,
+            "show_near_word" => Self::ShowNearWord,
+            "show_usage_tips" => Self::ShowUsageTips,
+            "big_word" => Self::BigWord,
+            "keyboard_sound" => Self::KeyboardSound,
+            "effect_sound" => Self::EffectSound,
+            "word_sound" => Self::WordSound,
+            "article_sound" => Self::ArticleSound,
+            _ => return None,
+        })
+    }
+
+    /// 当前取值。
+    pub fn get(self, settings: &SettingState) -> bool {
+        match self {
+            Self::AutoRandomReview => settings.auto_add_random_review_when_no_due,
+            Self::IgnoreSimpleWord => settings.ignore_simple_word,
+            Self::AutoNextWord => settings.auto_next_word,
+            Self::InputWrongClear => settings.input_wrong_clear,
+            Self::IgnoreCase => settings.ignore_case,
+            Self::ShowWordQuestion => settings.show_word_question,
+            Self::ShowEtymology => settings.show_etymology_and_rel_words,
+            Self::ShowNearWord => settings.show_near_word,
+            Self::ShowUsageTips => settings.show_usage_tips,
+            Self::BigWord => settings.tui_big_word,
+            Self::KeyboardSound => settings.keyboard_sound,
+            Self::EffectSound => settings.effect_sound,
+            Self::WordSound => settings.word_sound,
+            Self::ArticleSound => settings.article_sound,
+        }
+    }
+
+    /// 写回取值。
+    pub fn set(self, settings: &mut SettingState, value: bool) {
+        match self {
+            Self::AutoRandomReview => settings.auto_add_random_review_when_no_due = value,
+            Self::IgnoreSimpleWord => settings.ignore_simple_word = value,
+            Self::AutoNextWord => settings.auto_next_word = value,
+            Self::InputWrongClear => settings.input_wrong_clear = value,
+            Self::IgnoreCase => settings.ignore_case = value,
+            Self::ShowWordQuestion => settings.show_word_question = value,
+            Self::ShowEtymology => settings.show_etymology_and_rel_words = value,
+            Self::ShowNearWord => settings.show_near_word = value,
+            Self::ShowUsageTips => settings.show_usage_tips = value,
+            Self::BigWord => settings.tui_big_word = value,
+            Self::KeyboardSound => settings.keyboard_sound = value,
+            Self::EffectSound => settings.effect_sound = value,
+            Self::WordSound => settings.word_sound = value,
+            Self::ArticleSound => settings.article_sound = value,
+        }
+    }
+}
 
 /// 「高级 FSRS」子屏的行（顺序即展示顺序）。
 ///
@@ -2131,7 +2244,7 @@ impl App {
             .base
             .study_dict()
             .map(Dict::per_day)
-            .unwrap_or(20)
+            .unwrap_or(DEFAULT_PER_DAY)
             .max(1)
     }
 
@@ -4506,29 +4619,12 @@ impl App {
     }
 
     fn toggle_setting_bool(&mut self, key: &str) {
+        let Some(field) = BoolSetting::from_key(key) else {
+            return;
+        };
         let settings = &mut self.boot.settings;
-        match key {
-            "auto_random_review" => {
-                settings.auto_add_random_review_when_no_due =
-                    !settings.auto_add_random_review_when_no_due
-            }
-            "ignore_simple_word" => settings.ignore_simple_word = !settings.ignore_simple_word,
-            "auto_next_word" => settings.auto_next_word = !settings.auto_next_word,
-            "input_wrong_clear" => settings.input_wrong_clear = !settings.input_wrong_clear,
-            "ignore_case" => settings.ignore_case = !settings.ignore_case,
-            "show_word_question" => settings.show_word_question = !settings.show_word_question,
-            "show_etymology" => {
-                settings.show_etymology_and_rel_words = !settings.show_etymology_and_rel_words
-            }
-            "show_near_word" => settings.show_near_word = !settings.show_near_word,
-            "show_usage_tips" => settings.show_usage_tips = !settings.show_usage_tips,
-            "big_word" => settings.tui_big_word = !settings.tui_big_word,
-            "keyboard_sound" => settings.keyboard_sound = !settings.keyboard_sound,
-            "effect_sound" => settings.effect_sound = !settings.effect_sound,
-            "word_sound" => settings.word_sound = !settings.word_sound,
-            "article_sound" => settings.article_sound = !settings.article_sound,
-            _ => {}
-        }
+        let value = !field.get(settings);
+        field.set(settings, value);
     }
 
     // ── 高级 FSRS 页 ─────────────────────────────────────────────────────
@@ -4702,7 +4798,7 @@ impl App {
                 .base
                 .study_dict()
                 .map(|dict| dict.per_day() as i64)
-                .unwrap_or(20),
+                .unwrap_or(DEFAULT_PER_DAY as i64),
             // 显示**生效值**：手改 `setting.json` 写成 10 以上时，任务按上限
             // 10 生成；主列表若显示原始值（如 50），就会出现「显示 50、实际
             // 按 10 复习」的两套口径。编辑预填也走这里，预填的就是生效值。
@@ -4729,6 +4825,12 @@ impl App {
     }
 
     fn apply_number_value(&mut self, target: EditTarget, value: i64) {
+        // 区间只在 `EditTarget::range` 里定义一次：这里按它夹取，
+        // `docs/settings.md` 的「可选值 / 范围」列也由它生成（issue #34）。
+        let value = match target.range() {
+            Some((min, max)) => value.clamp(min, max),
+            None => value,
+        };
         match target {
             EditTarget::PerDay => {
                 if let Some(dict) = self.boot.base.study_dict_mut() {
@@ -4740,34 +4842,24 @@ impl App {
             _ => {
                 let settings = &mut self.boot.settings;
                 match target {
-                    EditTarget::Ratio => {
-                        settings.word_review_ratio = value.clamp(0, REVIEW_RATIO_MAX)
-                    }
-                    EditTarget::Repeat => settings.repeat_count = value.clamp(1, 100),
-                    EditTarget::RepeatCustom => {
-                        settings.repeat_custom_count = Some(value.clamp(1, 100))
-                    }
-                    EditTarget::WaitMs => {
-                        settings.wait_time_for_change_word = value.clamp(0, 10_000)
-                    }
-                    EditTarget::SpaceCooldown => {
-                        settings.space_cooldown_time = value.clamp(0, 10_000)
-                    }
-                    EditTarget::EasyLimit => settings.fsrs_easy_limit = value.clamp(0, 20),
-                    EditTarget::GoodLimit => settings.fsrs_good_limit = value.clamp(0, 20),
-                    EditTarget::HardLimit => settings.fsrs_hard_limit = value.clamp(0, 20),
+                    EditTarget::Ratio => settings.word_review_ratio = value,
+                    EditTarget::Repeat => settings.repeat_count = value,
+                    EditTarget::RepeatCustom => settings.repeat_custom_count = Some(value),
+                    EditTarget::WaitMs => settings.wait_time_for_change_word = value,
+                    EditTarget::SpaceCooldown => settings.space_cooldown_time = value,
+                    EditTarget::EasyLimit => settings.fsrs_easy_limit = value,
+                    EditTarget::GoodLimit => settings.fsrs_good_limit = value,
+                    EditTarget::HardLimit => settings.fsrs_hard_limit = value,
                     EditTarget::Retention => {
-                        settings.fsrs_parameters.request_retention =
-                            (value.clamp(50, 99) as f64) / 100.0
+                        settings.fsrs_parameters.request_retention = (value as f64) / 100.0
                     }
                     EditTarget::MaximumInterval => {
-                        settings.fsrs_parameters.maximum_interval =
-                            value.clamp(1, crate::domain::fsrs::MAX_INTERVAL_DAYS as i64) as f64
+                        settings.fsrs_parameters.maximum_interval = value as f64
                     }
                     EditTarget::PerDay => {}
                     EditTarget::Note => {}
                     EditTarget::WordSoundSpeed => {
-                        settings.word_sound_speed = (value.clamp(50, 300) as f64) / 100.0
+                        settings.word_sound_speed = (value as f64) / 100.0
                     }
                     EditTarget::DictName => {}
                     // 权重走 `edit_save` 的浮点分支（`apply_weight_text`）。

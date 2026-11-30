@@ -373,7 +373,7 @@ impl Dict {
             description: description.to_string(),
             language: "en".to_string(),
             system: true,
-            per_day_study_number: 20,
+            per_day_study_number: crate::domain::constants::DEFAULT_PER_DAY,
             ..Default::default()
         }
     }

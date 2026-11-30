@@ -51,7 +51,7 @@ impl Bootstrapped {
             dict.statistics = existing.statistics.clone();
         }
         if dict.per_day_study_number == 0 {
-            dict.per_day_study_number = 20;
+            dict.per_day_study_number = crate::domain::constants::DEFAULT_PER_DAY;
         }
         if dict.per_day_study_number > dict.words.len() {
             dict.per_day_study_number = dict.words.len().max(1);

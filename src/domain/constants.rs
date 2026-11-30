@@ -11,6 +11,13 @@ pub const CURRENT_FLOW_VERSION: u32 = 6;
 /// 复习比例上限（设置页编辑 / 显示与任务生成共用同一口径）。
 pub const REVIEW_RATIO_MAX: i64 = 10;
 
+/// 新建词典的「每日词数」默认值（内置 / 资源 / 自建词典统一）。
+///
+/// 它是 `dict.json` 的词典元数据而不是 `setting.json` 字段，但同样是
+/// 「默认值」：`docs/settings.md` 分区总表里那一行的默认值由这里推导
+/// （`tests/docs.rs`，issue #34）。
+pub const DEFAULT_PER_DAY: usize = 20;
+
 /// 内置词典 id（系统虚拟词典）。
 pub const DICT_WORD_COLLECT: &str = "wordCollect";
 pub const DICT_WORD_WRONG: &str = "wordWrong";
