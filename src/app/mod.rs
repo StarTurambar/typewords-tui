@@ -16,7 +16,7 @@ use crate::bootstrap::{self, Bootstrapped};
 use crate::cli::{self, Cli};
 use chrono::Datelike;
 
-use crate::domain::constants::REVIEW_RATIO_MAX;
+use crate::domain::constants::{DEFAULT_PER_DAY, REVIEW_RATIO_MAX};
 use crate::domain::flow::PracticeStepTemplateId;
 use crate::domain::flow::get_flow_config;
 use crate::domain::flow::navigator::{Notice, NoticeLevel};
@@ -2244,7 +2244,7 @@ impl App {
             .base
             .study_dict()
             .map(Dict::per_day)
-            .unwrap_or(20)
+            .unwrap_or(DEFAULT_PER_DAY)
             .max(1)
     }
 
@@ -4798,7 +4798,7 @@ impl App {
                 .base
                 .study_dict()
                 .map(|dict| dict.per_day() as i64)
-                .unwrap_or(20),
+                .unwrap_or(DEFAULT_PER_DAY as i64),
             // 显示**生效值**：手改 `setting.json` 写成 10 以上时，任务按上限
             // 10 生成；主列表若显示原始值（如 50），就会出现「显示 50、实际
             // 按 10 复习」的两套口径。编辑预填也走这里，预填的就是生效值。

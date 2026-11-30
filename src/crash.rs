@@ -18,9 +18,9 @@ use anyhow::Error;
 
 use crate::logging;
 
-/// 报告里附带最近多少行日志。
 /// 崩溃报告附带的最新日志行数（文档里的「最近 40 行日志」由这里推导）。
 pub const LOG_TAIL_LINES: usize = 40;
+
 /// 设置该环境变量后不再等待回车（自动化 / 脚本）。
 const NO_PAUSE_ENV: &str = "TW_NO_PAUSE";
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;

@@ -810,7 +810,10 @@ impl PracticeSession {
         rng: &mut Rng,
         group: usize,
     ) -> TaskWords {
-        let per_day = base.study_dict().map(Dict::per_day).unwrap_or(20);
+        let per_day = base
+            .study_dict()
+            .map(Dict::per_day)
+            .unwrap_or(crate::domain::constants::DEFAULT_PER_DAY);
         if let Some(dict) = base.study_dict_mut() {
             dict.last_learn_index = group.saturating_sub(1) * per_day;
         }
