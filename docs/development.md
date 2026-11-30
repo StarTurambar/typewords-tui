@@ -32,7 +32,8 @@ cargo build --release --locked     # target/release/tw（Windows 为 tw.exe）
 
 硬约束（完整目录地图见 [architecture.md · 代码地图](architecture.md#4-代码地图)）：
 
-- `src/domain/` 不依赖 `app` / `ui` / `store` / `theme`，也不引入终端相关 crate；`src/theme/` 不依赖 `app` / `ui` 与终端 crate；`tests/layering.rs` 守着这两条。
+- 分层由 `tests/layering.rs` 守着：`src/domain/` 不依赖 `app` / `ui` / `store` / `theme`，也不引入终端相关 crate；`src/theme/` 不依赖 `app` / `ui` 与终端 crate；`src/fs.rs` 只允许 std + `anyhow`（测试用的 `tempfile` 除外）；`src/audio/` 只允许 `domain` 与 `logging`。
+  守卫按文件所在模块归一 `super` / `self`（`src/theme/load.rs` 的 `mod tests` 里，`super::super` 是 `crate::theme`），并拒绝 `include!` 与 `#[path]`——这两者会把守卫扫不到的源码拉进来。`fs` / `audio` 的白名单是反推的：crate 顶层模块取自 `src/lib.rs`、外部 crate 取自 `Cargo.toml`（认 `[dependencies]`、`[dependencies.x]`、`[dev-dependencies]`、`[build-dependencies]`、`[target.'cfg(…)'.dependencies]` 与点号 key），新增模块或依赖会自动进入禁止清单；`Cargo.toml` 里出现解析不了的写法时守卫会漏，所以改依赖表结构时顺带看一眼 `tests/layering.rs`。
 - 状态只在 app 层改：非练习键位与鼠标经 `Action` → `App::apply_action`，练习页键盘走 `App::on_practice_key`，启动与 `App::on_tick` 也直接改状态；`ui/` 只读 `App`。
 - 每个页面的 `layout()` 同时服务 `render()` 与命中检测 `targets()`；新增可点击区域必须注册进 `targets()`，`tests/ui_matrix.rs` 的表驱动矩阵校验两者不漂移。
 - 颜色只来自主题的 13 个 token；存档结构体普遍 `#[serde(default, rename_all = "camelCase")]`（`Card` 保持 ts-fsrs 的 snake_case），新增字段必须带 `default`。

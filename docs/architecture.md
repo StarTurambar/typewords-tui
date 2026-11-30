@@ -71,10 +71,10 @@ typewords-tui 是上游 [TypeWords](https://github.com/zyronon/TypeWords)（Nuxt
 | domain | src/domain/ | 与终端无关的类型、词库、今日任务、FSRS、流程、键入、会话、文章、统计 | 不依赖 app / ui / store / theme，也不引入终端相关 crate；tests/layering.rs 守护 |
 | store | src/store/ | 5 份 JSON 存档的读写、版本校验、损坏隔离 | 依赖 domain 与 fs |
 | theme | src/theme/ | 主题模型、6 套内置主题、用户主题加载与校验 | 不依赖 app / ui，也不引入终端相关 crate；tests/layering.rs 守护 |
-| fs | src/fs.rs | 原子写（唯一临时名 + fsync + rename）与数据目录锁 | 不依赖 domain / store，避免两层成环；两层共用它 |
+| fs | src/fs.rs | 原子写（唯一临时名 + fsync + rename）与数据目录锁 | 不依赖 domain / store，避免两层成环；两层共用它。只允许 std + anyhow（测试用的 tempfile 除外）；tests/layering.rs 守护 |
 | app | src/app/ | App 状态机、Action、键鼠映射、焦点、事件循环、保存时机 | 依赖 domain / store / bootstrap / cli / paths；渲染入口调用 ui |
 | ui | src/ui/ | ratatui 布局与绘制、token → Color、鼠标命中 | 只读 App 与 domain 数据，不修改状态 |
-| audio | src/audio/ | 终端响铃、系统 TTS、有道下载与外部播放器 | 只依赖 domain 的设置与 logging；子进程不阻塞事件循环 |
+| audio | src/audio/ | 终端响铃、系统 TTS、有道下载与外部播放器 | 只依赖 domain 与 logging，不引入任何外部 crate；子进程不阻塞事件循环；tests/layering.rs 守护 |
 | logging / crash | src/logging.rs、src/crash.rs | 运行日志（追加写、按启动日期分文件、保留清理）、panic 崩溃报告与 Windows 早退保护 | 只依赖 std + chrono + anyhow；不做业务判断，写日志失败不影响启动 |
 | 入口/装配 | src/main.rs、lib.rs、cli.rs、paths.rs、bootstrap.rs、backup.rs | 解析参数与路径、装载初始状态、分派子命令、网页版备份适配 | 最外层，可依赖所有层 |
 
