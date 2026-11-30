@@ -593,4 +593,97 @@ mod tests {
         );
         assert_eq!(spend, 5_000);
     }
+
+    /// 跨两天的片段必须按自然日拆开，且一毫秒都不能丢。
+    ///
+    /// 该模块此前只被 App 的结算路径间接覆盖，注入的全是「同一天、10 秒」
+    /// 片段；多日拆分循环没有直接断言。
+    #[test]
+    fn a_segment_spanning_two_days_is_split_and_keeps_its_total() {
+        let tz = FixedOffset::east_opt(8 * 3600).expect("合法偏移");
+        let start = tz
+            .with_ymd_and_hms(2026, 3, 1, 22, 0, 0)
+            .single()
+            .expect("合法时刻")
+            .timestamp_millis();
+        let end = start + 26 * 3600 * 1000 + 30 * 60 * 1000;
+
+        let (segments, spend) = normalize_practice_timer_in(&tz, &[[start, end]], end - start, end);
+
+        assert!(segments.len() >= 2, "26.5 小时应拆成多天: {segments:?}");
+        let total: i64 = segments.iter().map(|segment| segment[1] - segment[0]).sum();
+        assert_eq!(total, end - start, "拆天不能丢时长");
+        assert_eq!(spend, end - start);
+        for segment in &segments {
+            let first = tz
+                .timestamp_millis_opt(segment[0])
+                .single()
+                .expect("起点可表示")
+                .date_naive();
+            let last = tz
+                .timestamp_millis_opt(segment[1] - 1)
+                .single()
+                .expect("终点可表示")
+                .date_naive();
+            assert_eq!(first, last, "单个片段不能跨自然日: {segment:?}");
+        }
+    }
+
+    /// 片段总长远超 spend 时按漂移容差裁剪，而不是原样落库。
+    #[test]
+    fn a_segment_longer_than_spend_is_trimmed_to_the_drift_tolerance() {
+        let tz = FixedOffset::east_opt(8 * 3600).expect("合法偏移");
+        let start = tz
+            .with_ymd_and_hms(2026, 3, 1, 10, 0, 0)
+            .single()
+            .expect("合法时刻")
+            .timestamp_millis();
+        let end = start + 100_000;
+
+        let (segments, spend) = normalize_practice_timer_in(&tz, &[[start, end]], 10_000, end);
+
+        let total: i64 = segments.iter().map(|segment| segment[1] - segment[0]).sum();
+        assert_eq!(
+            total,
+            10_000 + TIMER_DRIFT_TOLERANCE_MS,
+            "超出 spend 的部分应裁到容差以内: {segments:?}"
+        );
+        assert_eq!(spend, total);
+    }
+
+    /// 暂停定格不能把片段终点拉到起点之前；恢复后也不产生负长度片段。
+    #[test]
+    fn pause_and_resume_never_create_negative_length_segments() {
+        let mut state = PracticeState {
+            segments: vec![[1_000, 5_000]],
+            ..PracticeState::default()
+        };
+
+        // 时钟回拨：暂停时刻早于片段起点。
+        pause(&mut state, "manual", 500);
+        assert!(state.timer_paused);
+        assert_eq!(state.segments, vec![[1_000, 1_000]], "终点不能早于起点");
+        assert_eq!(state.timer_pause_reason.as_deref(), Some("manual"));
+
+        // 已暂停时再次暂停不应改写片段。
+        pause(&mut state, "again", 9_000);
+        assert_eq!(state.segments, vec![[1_000, 1_000]]);
+        assert_eq!(state.timer_pause_reason.as_deref(), Some("manual"));
+
+        resume(&mut state, 900);
+        assert!(!state.timer_paused);
+        assert_eq!(state.segments.last(), Some(&[900, 900]));
+        assert!(
+            state
+                .segments
+                .iter()
+                .all(|segment| segment[1] >= segment[0]),
+            "暂停 / 恢复后不应出现负长度片段: {:?}",
+            state.segments
+        );
+
+        assert_eq!(tick(&mut state, 900, 1_900), TickResult::Ticked);
+        assert_eq!(state.spend, 1_000);
+        assert_eq!(state.segments.last(), Some(&[900, 1_900]));
+    }
 }

@@ -1,26 +1,51 @@
-//! 使用仓库内置 CET-4 词库做一次真实数据校验（资源不存在时跳过）。
+//! 使用仓库内置 CET-4 词库做一次真实数据校验。
+//!
+//! 资源目录用 `CARGO_MANIFEST_DIR` 定位：早期版本走 `locate_assets(None)`
+//! 并在找不到时静默 `return`——开发机设了 `TYPEWORDS_ASSETS` 会悄悄校验
+//! 另一套资源，CI / 打包环境缺 `assets/` 时又假绿。真实资源守卫必须在
+//! 缺资源时失败。
+
+mod common;
+
+use std::path::Path;
 
 use typewords_tui::bootstrap;
 use typewords_tui::domain::rng;
 use typewords_tui::domain::rng::shuffle;
 use typewords_tui::domain::study_task::create_study_task;
-use typewords_tui::paths::{Paths, locate_assets};
+use typewords_tui::paths::Paths;
+
+fn paths_with(home: &Path) -> Paths {
+    Paths {
+        home: home.to_path_buf(),
+        assets: common::repo_assets(),
+    }
+}
 
 #[test]
 fn loads_real_cet4_dict_and_builds_task() {
-    let Some(assets) = locate_assets(None) else {
-        return;
-    };
     let home = tempfile::tempdir().unwrap();
-    let paths = Paths {
-        home: home.path().to_path_buf(),
-        assets,
-    };
+    let paths = paths_with(home.path());
     let mut boot = bootstrap::load(&paths, None).expect("bootstrap");
     boot.ensure_study_dict().expect("study dict");
 
     let dict = boot.study_dict().expect("dict");
-    assert_eq!(dict.words.len(), 2607, "CET-4 词库应有 2607 个单词");
+    // 词数不写死：与 `assets/list/word.json` 登记的 length 交叉校验，
+    // 词库维护（增删词）时不用改用例，登记漏改才会红。
+    let catalog: Vec<serde_json::Value> = serde_json::from_str(
+        &std::fs::read_to_string(paths.assets.join("list").join("word.json")).expect("词库目录"),
+    )
+    .expect("解析词库目录");
+    let cet4 = catalog
+        .iter()
+        .find(|entry| entry["enName"] == "cet4")
+        .expect("word.json 应登记 cet4");
+    let expected = cet4["length"].as_u64().expect("length 应是数字") as usize;
+    assert_eq!(
+        dict.words.len(),
+        expected,
+        "CET-4 词库条数应与 word.json 登记的 length 一致"
+    );
     assert!(dict.words.iter().all(|word| !word.word.is_empty()));
 
     let first = &dict.words[0];
@@ -48,14 +73,8 @@ fn loads_real_cet4_dict_and_builds_task() {
 
 #[test]
 fn real_dict_session_saves_and_reloads() {
-    let Some(assets) = locate_assets(None) else {
-        return;
-    };
     let home = tempfile::tempdir().unwrap();
-    let paths = Paths {
-        home: home.path().to_path_buf(),
-        assets,
-    };
+    let paths = paths_with(home.path());
 
     let cli = typewords_tui::cli::Cli {
         assets: Some(paths.assets.clone()),
@@ -93,14 +112,8 @@ fn real_dict_session_saves_and_reloads() {
 /// 只有 5 篇：文章页的左栏写「72 篇」，右栏却只列出 5 条。
 #[test]
 fn real_article_catalog_matches_the_article_file() {
-    let Some(assets) = locate_assets(None) else {
-        return;
-    };
     let home = tempfile::tempdir().unwrap();
-    let paths = Paths {
-        home: home.path().to_path_buf(),
-        assets,
-    };
+    let paths = paths_with(home.path());
 
     // 书目文件里登记的 length 必须就是文章文件里的篇数（数据维护规则）。
     let catalog_file = paths.assets.join("list").join("article.json");
@@ -132,5 +145,12 @@ fn real_article_catalog_matches_the_article_file() {
         .iter()
         .find(|book| book.en_name == "nce1")
         .expect("应内置《新概念英语1》");
-    assert_eq!(nce1.length, Some(5), "《新概念英语1》内置 5 篇文章");
+    // 不写死篇数：书目里的 length 已在上面的循环里与文件交叉校验，
+    // 这里只确认内置书确实有内容，文章维护（增删篇）时不用改用例。
+    let nce1_articles = typewords_tui::domain::article::load_articles(&paths, nce1)
+        .expect("读取《新概念英语1》的文章");
+    assert!(
+        !nce1_articles.is_empty(),
+        "《新概念英语1》应至少内置一篇文章"
+    );
 }

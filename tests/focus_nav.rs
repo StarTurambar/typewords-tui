@@ -910,10 +910,9 @@ fn settings_arrows_move_the_cursor_and_enter_activates() {
     assert!(app.mode_picker.is_some());
 }
 
-/// 统计页：方向键按日历格子选日期（↑/↓ 换周、←/→ 换天），不再滚动正文；
-/// 日历左边缘再 ← 进导航栏的「统计」页签，滚轮 / PgUp / PgDn 才滚动正文。
+/// 统计页：方向键按日历格子移动（←/→ 换天、↑/↓ 换周），不滚动正文。
 #[test]
-fn stats_arrows_pick_dates_by_calendar_cells() {
+fn stats_arrows_move_between_calendar_days_and_weeks() {
     let (_fixture, mut app) = test_app(WIDE);
     press(&mut app, KeyCode::Char('4'));
     assert_eq!(focus::pane(&app), Some(Pane::Content));
@@ -961,6 +960,14 @@ fn stats_arrows_pick_dates_by_calendar_cells() {
     assert_eq!(app.stats_day, date, "↑ 应回到上面那一周的同一列");
     assert_eq!(app.stats_scroll, 0, "方向键选日期不该滚动正文");
     assert_eq!(focus::pane(&app), Some(Pane::Content));
+}
+
+/// 统计页：第一周上面、最后一周下面、周日右边都没有格子——停住且不翻月。
+#[test]
+fn stats_arrows_stop_at_calendar_edges_without_changing_the_month() {
+    let (_fixture, mut app) = test_app(WIDE);
+    press(&mut app, KeyCode::Char('4'));
+    let (year, month) = app.stats_month;
 
     // 第一周上面没有格子：↑ 停住，不跨月、也不跨栏（宽屏 ↑ 不跨栏）。
     let first_week = chrono::NaiveDate::from_ymd_opt(year, month, 7).expect("本月 7 号");
@@ -983,16 +990,6 @@ fn stats_arrows_pick_dates_by_calendar_cells() {
     assert_eq!(app.stats_month, (year, month), "↓ 不该擅自翻月");
     assert_eq!(focus::pane(&app), Some(Pane::Content));
 
-    // 1 号左边是上月留白：同样回到页面签，而不是跨月退到上月最后一天。
-    let first = chrono::NaiveDate::from_ymd_opt(year, month, 1).expect("本月 1 号");
-    app.select_stats_day(first);
-    press(&mut app, KeyCode::Left);
-    assert_eq!(focus::pane(&app), Some(Pane::Nav), "1 号再 ← 应进侧栏");
-    assert_eq!(label(&app).as_deref(), Some("统计"));
-    assert_eq!(app.stats_day, first, "← 不该跨月退到上月最后一天");
-    press(&mut app, KeyCode::Right);
-    assert_eq!(focus::pane(&app), Some(Pane::Content));
-
     // 周日右边没有格子：→ 停住，不回绕到下一周的周一。
     let sunday = (8..=31)
         .filter_map(|day| chrono::NaiveDate::from_ymd_opt(year, month, day))
@@ -1002,6 +999,24 @@ fn stats_arrows_pick_dates_by_calendar_cells() {
     press(&mut app, KeyCode::Right);
     assert_eq!(app.stats_day, sunday, "周日右边没有日期，应停住");
     assert_eq!(app.stats_month, (year, month), "→ 不该翻月");
+    assert_eq!(focus::pane(&app), Some(Pane::Content));
+}
+
+/// 统计页：日历左边缘再 ← 进导航栏，而不是跨月或跨周。
+#[test]
+fn stats_arrows_leave_the_calendar_for_the_nav_at_the_left_edge() {
+    let (_fixture, mut app) = test_app(WIDE);
+    press(&mut app, KeyCode::Char('4'));
+    let (year, month) = app.stats_month;
+
+    // 1 号左边是上月留白：同样回到页面签，而不是跨月退到上月最后一天。
+    let first = chrono::NaiveDate::from_ymd_opt(year, month, 1).expect("本月 1 号");
+    app.select_stats_day(first);
+    press(&mut app, KeyCode::Left);
+    assert_eq!(focus::pane(&app), Some(Pane::Nav), "1 号再 ← 应进侧栏");
+    assert_eq!(label(&app).as_deref(), Some("统计"));
+    assert_eq!(app.stats_day, first, "← 不该跨月退到上月最后一天");
+    press(&mut app, KeyCode::Right);
     assert_eq!(focus::pane(&app), Some(Pane::Content));
 
     // 周一左边没有格子：再 ← 进侧栏的「统计」页签，而不是回上一周。
@@ -1014,10 +1029,14 @@ fn stats_arrows_pick_dates_by_calendar_cells() {
     assert_eq!(focus::pane(&app), Some(Pane::Nav), "周一再 ← 应进侧栏");
     assert_eq!(label(&app).as_deref(), Some("统计"));
     assert_eq!(app.stats_day, monday, "← 不该退到上一周的周日");
+}
 
+/// 统计页：方向键只选日期，滚动交给 PgDn / 滚轮；最小终端下也成立。
+#[test]
+fn stats_scrolling_stays_on_pgdn_even_at_the_minimum_size() {
     // 宽屏 120×40 正文一屏放得下：没有溢出，PgDn 也滚不动。
-    press(&mut app, KeyCode::Right);
-    assert_eq!(focus::pane(&app), Some(Pane::Content));
+    let (_fixture, mut app) = test_app(WIDE);
+    press(&mut app, KeyCode::Char('4'));
     press(&mut app, KeyCode::PageDown);
     assert_eq!(app.stats_scroll, 0, "没有溢出时 PgDn 不该滚动正文");
 

@@ -72,12 +72,15 @@ fn find_text(rows: &[Vec<(char, u16)>], needle: &str) -> Option<(u16, u16)> {
 
 // ── 弹层：鼠标必须能用 ──────────────────────────────────────────────────
 
-/// 模式选择弹层：点某个模式名应该能选中它。
+/// 模式选择弹层：点某个模式名把光标移到该行，Enter 才真正选中。
 ///
-/// 早期实现只给 `overlays::targets` 注册了 `ModeMove`，`target_action`
-/// 漏了 mode_picker 分支，鼠标点弹层毫无反应。
+/// 旧用例只断言 `action.is_some()`：命中区存在但 Action 接成 `ModeMove(0)`
+/// （或干脆接错）时仍然绿。这里走完整路径——点第 3 行必须把光标移到第 3 个
+/// 模式，再按 Enter 必须把该模式写进设置。
 #[test]
-fn clicking_a_mode_in_the_picker_selects_it() {
+fn clicking_a_mode_in_the_picker_moves_the_cursor_then_enter_selects_it() {
+    use typewords_tui::domain::constants::PRACTICE_MODE_NAMES;
+
     let fixture = common::Fixture::new();
     let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
     app.open_mode_picker();
@@ -88,33 +91,75 @@ fn clicking_a_mode_in_the_picker_selects_it() {
         .find(|t| t.action == Action::ModeMove(2))
         .expect("模式弹层应注册每行的 target");
     let action = typewords_tui::ui::hit::action_at(&app, area, row.rect.x + 2, row.rect.y);
-    assert!(
-        action.is_some(),
-        "点模式弹层里的模式名应该产生 Action，实际 {action:?}"
+    assert_eq!(
+        action,
+        Some(Action::ModeMove(2)),
+        "点第 3 行应把光标从第 1 行移到第 3 行"
     );
+    app.apply_action(action.expect("action"));
+    assert_eq!(
+        app.mode_picker.as_ref().expect("弹层").cursor,
+        2,
+        "点第 3 行后光标应停在第 3 个模式"
+    );
+
+    app.apply_action(Action::ModeSelect);
+    assert_eq!(
+        app.boot.settings.word_practice_mode, PRACTICE_MODE_NAMES[2].0,
+        "Enter 应把第 3 个模式写进设置"
+    );
+    assert!(app.mode_picker.is_none(), "选中后弹层应关闭");
 }
 
-/// 「收藏到指定词典」弹层：点某个词典名应该能选中它。
+/// 「收藏到指定词典」弹层：点词典名把光标移过去，Enter 才真正收藏。
+///
+/// 旧用例只断言「弹层开着、targets 非空、action 是 Some」：命中区接成
+/// 别的行、或 `CollectMove` 的增量算错时仍然绿。这里点最后一个词典、
+/// 走完 `CollectSelect`，断言当前词确实写进了那本词典。
 #[test]
-fn clicking_a_dict_in_the_collect_picker_selects_it() {
-    let fixture = common::Fixture::new();
-    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
-    app.start_practice();
-    press_with(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
-    assert!(app.collect_picker.is_some(), "收藏弹层应已打开");
+fn clicking_a_dict_in_the_collect_picker_moves_the_cursor_then_enter_collects() {
+    let (_fixture, mut app) = app_with_many_collectible_dicts(2);
 
     let area = Rect::new(0, 0, 120, 40);
     let targets = typewords_tui::ui::hit::targets(&app, area);
     assert!(
-        !targets.is_empty(),
-        "收藏弹层应注册每行的 target，实际一个都没有"
+        targets.len() >= 2,
+        "收藏弹层应注册每行的 target，实际 {} 个",
+        targets.len()
     );
-    let action =
-        typewords_tui::ui::hit::action_at(&app, area, targets[0].rect.x + 2, targets[0].rect.y);
-    assert!(
-        action.is_some(),
-        "点收藏弹层里的词典名应该产生 Action，实际 {action:?}"
+    let last = targets
+        .iter()
+        .max_by_key(|target| target.rect.y)
+        .expect("最后一行");
+    let action = typewords_tui::ui::hit::action_at(&app, area, last.rect.x + 2, last.rect.y);
+    assert_eq!(
+        action,
+        Some(Action::CollectMove(
+            (app.collectible_dicts().len() - 1) as i32
+        )),
+        "点最后一行应把光标移到最后那个词典"
     );
+    app.apply_action(action.expect("action"));
+    let dicts = app.collectible_dicts();
+    let cursor = app.collect_picker.as_ref().expect("弹层").cursor;
+    assert_eq!(cursor, dicts.len() - 1, "光标应停在最后一行");
+    let (index, name) = dicts[cursor].clone();
+    let word = app
+        .session
+        .as_ref()
+        .expect("练习会话")
+        .current_word()
+        .word
+        .to_lowercase();
+
+    app.apply_action(Action::CollectSelect);
+    assert!(app.collect_picker.is_none(), "选中后弹层应关闭");
+    let collected = app.boot.base.word.book_list.get(index).is_some_and(|dict| {
+        dict.words
+            .iter()
+            .any(|item| item.word.to_lowercase() == word)
+    });
+    assert!(collected, "点「{name}」后当前词 {word} 应写进该词典");
 }
 
 /// 打开收藏弹层，并准备 `custom` 个自建词典（连同系统「收藏」）。

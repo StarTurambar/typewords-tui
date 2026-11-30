@@ -37,37 +37,185 @@ fn practice_screen_renders_big_word() {
     assert!(text.contains("释义"));
 }
 
+/// 默写模式必须渲染遮罩占位，而不是真实字形。
+///
+/// 旧断言只数 `█` 的个数：正常大字字形同样由 `█ / ▀ / ▄` 拼成，删掉遮罩、
+/// 直接显示单词时用例仍然绿（本批里后果最重的测试假绿）。这里把练习页实际
+/// 渲染的大字与「同一词、同一空间」的两份预期逐行对比：一份是遮罩占位，
+/// 一份是真实字形——任何一侧去掉遮罩都会红。
 #[test]
 fn masked_mode_renders_placeholder_blocks() {
+    use ratatui::layout::Rect;
+    use typewords_tui::ui::bigtext::{self, BigLetter};
+    use typewords_tui::ui::practice;
+
     let fixture = common::Fixture::new();
     let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
     app.boot.settings.word_practice_mode =
         typewords_tui::domain::types::WordPracticeMode::DictationOnly;
     app.start_practice();
-    let text = render_text(&app, 100, 30);
-    let blocks = text.matches('█').count();
-    assert!(blocks > 20, "默写模式应显示大块占位符（实际 {blocks} 个）");
-}
 
-#[test]
-fn typed_letters_are_colored() {
-    let fixture = common::Fixture::new();
-    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
-    app.start_practice();
-    let word = app.session.as_ref().unwrap().current_word().word;
-    let first = word.chars().next().unwrap();
-    app.on_key(KeyEvent::new(KeyCode::Char(first), KeyModifiers::NONE));
-    let good = app.theme().good;
+    let area = Rect::new(0, 0, 100, 30);
+    let theme = app.theme();
+    let session = app.session.as_ref().expect("练习会话");
+    let layout = practice::layout(&app, session, area, &theme);
+    let word = session.current_word().word.clone();
+    let count = word.chars().count();
+    assert!(count > 0, "当前词不能为空");
+
+    // 行数决定字号：遮罩与真实字形必须用同一份字号才有可比性。
+    let max_height = layout.big.len();
+    let render = |masked: bool| {
+        let letters: Vec<BigLetter> = (0..count)
+            .map(|_| BigLetter::new(if masked { theme.dim } else { theme.fg }, masked))
+            .collect();
+        bigtext::render_word(&word, &letters, layout.inner_width, max_height)
+            .expect("默认词库应能用大字渲染")
+    };
+    let lines = |lines: &[ratatui::text::Line<'static>]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect()
+    };
+
+    let masked = lines(&render(true));
+    let normal = lines(&render(false));
+    let actual = lines(&layout.big);
+
+    assert_eq!(actual, masked, "默写模式应渲染空心方框占位：{actual:?}");
+    assert_ne!(
+        actual, normal,
+        "默写模式泄露了真实字形（删掉遮罩时这条必须红）：{actual:?}"
+    );
+    // 最终屏幕也要证明画的是遮罩，而不只是 `layout.big` 这份中间结果。
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| app.render(frame)).unwrap();
-    let has_good = terminal
-        .backend()
-        .buffer()
-        .content()
+    let buffer = terminal.backend().buffer();
+    let word_area = layout.word_area;
+    let mut screen_rows = Vec::new();
+    for y in word_area.y..word_area.bottom() {
+        let mut row = String::new();
+        for x in word_area.x..word_area.right() {
+            row.push_str(buffer.cell((x, y)).map(|cell| cell.symbol()).unwrap_or(" "));
+        }
+        screen_rows.push(row.trim().to_string());
+    }
+    for line in &masked {
+        let needle = line.trim();
+        assert!(
+            screen_rows.iter().any(|row| row == needle),
+            "最终屏幕应画出遮罩行: {needle:?}"
+        );
+    }
+    for line in &normal {
+        let needle = line.trim();
+        if masked
+            .iter()
+            .any(|masked_line| masked_line.trim() == needle)
+        {
+            continue;
+        }
+        assert!(
+            !screen_rows.iter().any(|row| row == needle),
+            "最终屏幕不应画出真实字形: {needle:?}"
+        );
+    }
+
+    // 占位是空心方框：含内部空白，且只由半块字符组成。
+    let masked_text = masked.join("\n");
+    assert!(
+        masked.iter().any(|line| line.contains(' ')),
+        "占位符应为空心方框，实际 {masked_text:?}"
+    );
+    assert!(
+        masked.iter().all(|line| line
+            .chars()
+            .all(|character| matches!(character, '█' | '▀' | '▄' | ' '))),
+        "占位符不应包含字形像素: {masked_text:?}"
+    );
+}
+
+/// 已输入正确的字母用 good 色，下一个待输入用 accent，其余用 fg。
+///
+/// 旧断言只要求「整屏任意 cell 是 good 色」——进度条、别的页脚都可能
+/// 用 good，输入着色的回归根本锁不住。
+#[test]
+fn typed_letters_are_colored() {
+    use ratatui::layout::Rect;
+    use typewords_tui::ui::practice;
+
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    app.start_practice();
+    let word = app.session.as_ref().unwrap().current_word().word.clone();
+    let first = word.chars().next().unwrap();
+    app.on_key(KeyEvent::new(KeyCode::Char(first), KeyModifiers::NONE));
+
+    let theme = app.theme();
+    let area = Rect::new(0, 0, 100, 30);
+    let session = app.session.as_ref().expect("练习会话");
+    let layout = practice::layout(&app, session, area, &theme);
+    let count = word.chars().count();
+    assert!(count >= 3, "夹具词应至少 3 个字母");
+
+    // 大字每一行按「字母 span / 字距 span」交替；字距是纯空格。
+    for line in &layout.big {
+        let letters: Vec<_> = line
+            .spans
+            .iter()
+            .filter(|span| !span.content.chars().all(|character| character == ' '))
+            .collect();
+        assert_eq!(letters.len(), count, "每个字母应占一个 span: {line:?}");
+        assert_eq!(
+            letters[0].style.fg,
+            Some(theme.good),
+            "已输入正确的第一个字母应用 good 色"
+        );
+        assert_eq!(
+            letters[1].style.fg,
+            Some(theme.accent),
+            "下一个待输入字母应用 accent 色"
+        );
+        assert_eq!(
+            letters[2].style.fg,
+            Some(theme.fg),
+            "再往后的字母应用 fg 色"
+        );
+    }
+
+    let expected_good: usize = layout
+        .big
         .iter()
-        .any(|cell| cell.fg == good);
-    assert!(has_good, "正确输入的字母应使用主题 good 色");
+        .flat_map(|line| line.spans.iter())
+        .filter(|span| span.style.fg == Some(theme.good))
+        .map(|span| span.content.chars().count())
+        .sum();
+    assert!(expected_good > 0, "应至少有一个 good 色字母");
+
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| app.render(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let word_area = layout.word_area;
+    let mut good_cells = 0usize;
+    for y in word_area.y..word_area.bottom() {
+        for x in word_area.x..word_area.right() {
+            if buffer.cell((x, y)).map(|cell| cell.fg) == Some(theme.good) {
+                good_cells += 1;
+            }
+        }
+    }
+    assert_eq!(
+        good_cells, expected_good,
+        "good 色应恰好覆盖已输入正确的那个字母块，不能是整屏任意 cell"
+    );
 }
 
 /// 按键切页后，外壳与页面标题都还在。
@@ -259,24 +407,67 @@ fn cjk_text_wraps_within_width() {
         assert!(width <= 80, "第 {index} 行超出宽度: {width}");
     }
 }
+/// 主页的三层表面各自落在该落的位置上，而不是「整屏任意 cell」。
+///
+/// 旧断言只要屏幕上存在某种颜色就算过：背景铺错、hero 没画、强调色
+/// 跑到别处都不会红。
 #[test]
 fn home_uses_theme_surfaces() {
+    use ratatui::layout::Rect;
+    use typewords_tui::ui::{home, shell};
+
     let fixture = common::Fixture::new();
     let app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
     let theme = app.theme();
+    let area = Rect::new(0, 0, 100, 30);
+    let shell_layout = shell::layout(area, shell::Nav::Home);
+    let per_day = app
+        .boot
+        .base
+        .study_dict()
+        .map(|dict| dict.per_day())
+        .unwrap_or(0);
+    let mode_name =
+        typewords_tui::domain::constants::practice_mode_name(app.boot.settings.word_practice_mode);
+    // 渲染用的是 shell 的 `content`（body 再左右各缩进 2 列）。
+    let layout = home::layout(&app, shell_layout.content, per_day, mode_name);
+
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| app.render(frame)).unwrap();
-    let cells = terminal.backend().buffer().content();
-    assert!(cells.iter().any(|cell| cell.bg == theme.bg), "背景色应铺满");
-    assert!(
-        cells.iter().any(|cell| cell.bg == theme.panel),
+    let buffer = terminal.backend().buffer();
+    let bg_at = |x: u16, y: u16| buffer.cell((x, y)).map(|cell| cell.bg);
+
+    assert_eq!(
+        bg_at(layout.hero.x + 2, layout.hero.y + 2),
+        Some(theme.panel),
         "hero 面板应使用 panel"
     );
-    assert!(
-        cells.iter().any(|cell| cell.fg == theme.accent_alt),
-        "应有 accent_alt 的次强调数字"
+    assert_eq!(
+        bg_at(layout.hero.x, layout.hero.y + 1),
+        Some(theme.accent),
+        "hero 左侧强调条应使用 accent"
     );
+    assert_eq!(
+        bg_at(layout.divider.x, layout.divider.y),
+        Some(theme.border),
+        "hero 中间分隔线应使用 border"
+    );
+    assert_eq!(
+        bg_at(layout.hero.x + 2, layout.hero.bottom()),
+        Some(theme.bg),
+        "hero 之外的正文背景应使用 bg"
+    );
+
+    let minus = layout.goal_minus.expect("每日目标应有 [-]");
+    let plus = layout.goal_plus.expect("每日目标应有 [+]");
+    for (rect, label) in [(minus, "[-]"), (plus, "[+]")] {
+        assert_eq!(
+            buffer.cell((rect.x, rect.y)).map(|cell| cell.fg),
+            Some(theme.accent_alt),
+            "每日目标按钮 {label} 应使用 accent_alt"
+        );
+    }
 }
 
 #[test]
@@ -289,13 +480,158 @@ fn home_compact_renders_at_min_size() {
     assert!(text.contains("今日任务"));
 }
 
+/// `docs/themes.md` 的内置色板表：主题 id → token → 颜色。
+///
+/// 期望值必须来自**独立于代码**的来源：只拿 `builtin_specs()` 去校验
+/// `app.theme()`，两边读的是同一份 spec，色板写错、id 拼错都仍然相等
+/// （issue #25 TQ-4 的自证循环）。这里直接解析用户文档里的色板表。
+fn documented_palette() -> std::collections::BTreeMap<
+    String,
+    std::collections::BTreeMap<String, typewords_tui::theme::ThemeColor>,
+> {
+    use std::collections::BTreeMap;
+    use typewords_tui::theme::ThemeColor;
+
+    const THEMES_DOC: &str = include_str!("../docs/themes.md");
+    let mut lines = THEMES_DOC.lines();
+    let header = lines
+        .find(|line| line.trim_start().starts_with("| token |"))
+        .expect("docs/themes.md 应有内置色板表");
+    let themes: Vec<String> = header
+        .split('|')
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+        .skip(1)
+        .map(str::to_string)
+        .collect();
+    assert!(themes.len() >= 6, "色板表应列出全部内置主题: {themes:?}");
+
+    let mut palette: BTreeMap<String, BTreeMap<String, ThemeColor>> = BTreeMap::new();
+    for theme in &themes {
+        palette.insert(theme.clone(), BTreeMap::new());
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') {
+            break;
+        }
+        let cells: Vec<&str> = trimmed.split('|').map(str::trim).collect();
+        let token = cells.get(1).copied().unwrap_or("").trim_matches('`');
+        if token.is_empty() || token.starts_with('-') {
+            continue;
+        }
+        for (index, theme) in themes.iter().enumerate() {
+            let value = cells.get(index + 2).copied().unwrap_or("");
+            let color = ThemeColor::parse(value).unwrap_or_else(|error| {
+                panic!("docs/themes.md 里 {theme}.{token} 不是合法颜色 {value:?}: {error}")
+            });
+            palette
+                .get_mut(theme)
+                .expect("主题已登记")
+                .insert(token.to_string(), color);
+        }
+    }
+    palette
+}
+
+/// 6 套内置主题的 id / 中文名必须与文档一致。
+const BUILTIN_THEME_LABELS: &[(&str, &str)] = &[
+    ("dark", "深色"),
+    ("light", "浅色"),
+    ("high-contrast", "高对比"),
+    ("midnight", "午夜墨"),
+    ("paper", "纸墨"),
+    ("ikb", "克莱因蓝"),
+];
+
+/// 6 套内置主题必须各自生效，且渲染用的就是 `docs/themes.md` 里的色板。
+///
+/// 旧断言拿 `app.theme().bg` 与同一份 registry 渲染出的 cell 比——主题 id
+/// 拼错、加载失败回退深色时两边仍然相等，是自证循环。这里把 13 个 token
+/// 逐项与文档色板表比对，id / 中文名用固定表校验；改错任何一个色值或 id
+/// 都会先在这条用例上红。
 #[test]
 fn all_builtin_themes_render_home() {
-    for theme_name in ["dark", "light", "high-contrast", "midnight", "paper", "ikb"] {
+    use typewords_tui::theme::builtin_specs;
+
+    let palette = documented_palette();
+    let specs = builtin_specs();
+    assert_eq!(
+        specs.len(),
+        BUILTIN_THEME_LABELS.len(),
+        "内置主题数量与设置页循环顺序应一致"
+    );
+    assert_eq!(
+        specs.len(),
+        palette.len(),
+        "内置主题数量应与 docs/themes.md 的色板表一致"
+    );
+
+    let mut rendered_bg = Vec::new();
+    for spec in &specs {
+        let documented = palette
+            .get(&spec.id)
+            .unwrap_or_else(|| panic!("docs/themes.md 的色板表里没有内置主题 {}", spec.id));
+        let expected = [
+            documented["bg"],
+            documented["panel"],
+            documented["element"],
+            documented["border"],
+            documented["fg"],
+            documented["muted"],
+            documented["dim"],
+            documented["accent"],
+            documented["accent_alt"],
+            documented["warn"],
+            documented["good"],
+            documented["bad"],
+            documented["selection"],
+        ];
+        let actual = [
+            spec.colors.bg,
+            spec.colors.panel,
+            spec.colors.element,
+            spec.colors.border,
+            spec.colors.fg,
+            spec.colors.muted,
+            spec.colors.dim,
+            spec.colors.accent,
+            spec.colors.accent_alt,
+            spec.colors.warn,
+            spec.colors.good,
+            spec.colors.bad,
+            spec.colors.selection,
+        ];
+        assert_eq!(
+            actual, expected,
+            "主题 {} 的 13 个 token 应与 docs/themes.md 一致",
+            spec.id
+        );
+
+        let label = BUILTIN_THEME_LABELS
+            .iter()
+            .find(|(id, _)| *id == spec.id)
+            .map(|(_, label)| *label)
+            .unwrap_or_else(|| panic!("docs/themes.md 应登记内置主题 {} 的中文名", spec.id));
+        assert_eq!(spec.label(), label, "主题 {} 的中文名不对", spec.id);
+
         let fixture = common::Fixture::new();
         let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
-        app.boot.settings.theme = theme_name.to_string();
-        let theme = app.theme();
+        app.boot.settings.theme = spec.id.clone();
+        assert_eq!(
+            app.theme_label(),
+            label,
+            "主题 {} 应按 id 命中内置主题，而不是回退深色",
+            spec.id
+        );
+        let expected_theme = typewords_tui::ui::Theme::from_spec(spec);
+        assert_eq!(
+            app.theme().bg,
+            expected_theme.bg,
+            "主题 {} 的背景色应来自文档色板",
+            spec.id
+        );
+
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
@@ -305,10 +641,17 @@ fn all_builtin_themes_render_home() {
                 .buffer()
                 .content()
                 .iter()
-                .any(|cell| cell.bg == theme.bg),
-            "主题 {theme_name} 的背景应被渲染"
+                .any(|cell| cell.bg == expected_theme.bg),
+            "主题 {} 的背景应被渲染",
+            spec.id
         );
+        rendered_bg.push(expected_theme.bg);
     }
+    // 六套主题的 bg 两两不同：复制粘贴色板时这条会先红。
+    let mut unique = rendered_bg.clone();
+    unique.sort_by_key(|color| format!("{color:?}"));
+    unique.dedup();
+    assert_eq!(unique.len(), rendered_bg.len(), "内置主题的 bg 不应重复");
 }
 
 #[test]
@@ -417,10 +760,11 @@ fn help_scrolls_at_min_size() {
     let fixture = common::Fixture::new();
     let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
     app.on_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-    let first = render_text(&app, 80, 24);
+    // 最小终端 60×20：帮助页正文必须能滚，滚动条也要画得下。
+    let first = render_text(&app, 60, 20);
     assert!(first.contains("练习"));
     app.help_scroll = 20;
-    let scrolled = render_text(&app, 80, 24);
+    let scrolled = render_text(&app, 60, 20);
     assert!(scrolled.contains("Shift+拖拽") || scrolled.contains("Shift"));
     assert!(scrolled.contains("导航/查看"));
     assert!(

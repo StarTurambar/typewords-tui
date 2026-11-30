@@ -18,7 +18,7 @@ use ratatui::layout::Rect;
 use typewords_tui::app::{self, Action, App, Screen};
 use typewords_tui::cli::Cli;
 use typewords_tui::domain::types::WordPracticeMode;
-use typewords_tui::paths::{Paths, locate_assets};
+use typewords_tui::paths::Paths;
 use typewords_tui::ui::shell::{self, Nav};
 use typewords_tui::ui::word_test;
 
@@ -142,9 +142,8 @@ fn every_screen_draws_its_content_and_its_targets_land_on_it() {
 /// 的标题不是「第一篇」），正文覆盖由上面的 fixture 矩阵负责。
 #[test]
 fn real_assets_screens_keep_targets_on_drawn_content() {
-    let Some(assets) = locate_assets(None) else {
-        return;
-    };
+    // 与 real_assets 同一套守卫：缺资源时失败，而不是静默跳过。
+    let assets = common::repo_assets();
     for (screen, label, _needle) in SCREENS {
         let home = tempfile::tempdir().expect("tempdir");
         let paths = Paths {
