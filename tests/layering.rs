@@ -27,7 +27,15 @@ const DOMAIN_FORBIDDEN: &[&str] = &[
 /// theme 只处理“主题是什么”，渲染与状态都在上层。
 const THEME_FORBIDDEN: &[&str] = &["crate::app", "crate::ui", "ratatui", "crossterm"];
 
-fn source_files(dir: &str) -> Vec<PathBuf> {
+/// 仓库根：用 `CARGO_MANIFEST_DIR` 定位，不依赖 `cargo test` 的 CWD。
+///
+/// 旧实现用相对路径 `src/domain`：IDE / `--manifest-path` 下 CWD 不在包根时
+/// 会扫到空目录，守卫静默失效（靠 `assert!(!files.is_empty())` 才没变成假绿）。
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn source_files(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -42,7 +50,7 @@ fn source_files(dir: &str) -> Vec<PathBuf> {
         }
     }
     let mut out = Vec::new();
-    walk(Path::new(dir), &mut out);
+    walk(dir, &mut out);
     out.sort();
     out
 }
@@ -198,9 +206,13 @@ fn group_item_roots(stream: TokenStream) -> Vec<String> {
     roots
 }
 
-fn assert_layer_is_clean(dir: &str, forbidden: &[&str]) {
+fn assert_layer_is_clean(dir: &Path, forbidden: &[&str]) {
     let files = source_files(dir);
-    assert!(!files.is_empty(), "{dir} 下没有找到 .rs 文件：分层守卫失效");
+    assert!(
+        !files.is_empty(),
+        "{} 下没有找到 .rs 文件：分层守卫失效",
+        dir.display()
+    );
     for path in files {
         let text = std::fs::read_to_string(&path).expect("读源码");
         let found = forbidden_references(&text, forbidden);
@@ -215,12 +227,12 @@ fn assert_layer_is_clean(dir: &str, forbidden: &[&str]) {
 
 #[test]
 fn the_domain_layer_does_not_depend_on_upper_layers() {
-    assert_layer_is_clean("src/domain", DOMAIN_FORBIDDEN);
+    assert_layer_is_clean(&repo_root().join("src").join("domain"), DOMAIN_FORBIDDEN);
 }
 
 #[test]
 fn the_theme_layer_does_not_depend_on_upper_layers() {
-    assert_layer_is_clean("src/theme", THEME_FORBIDDEN);
+    assert_layer_is_clean(&repo_root().join("src").join("theme"), THEME_FORBIDDEN);
 }
 
 /// 守卫自身必须有回归测试：`use crate::store::X;` 要被识别出来。
