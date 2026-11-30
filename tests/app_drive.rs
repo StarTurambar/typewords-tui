@@ -719,9 +719,19 @@ fn a_session_spanning_midnight_counts_words_only_on_the_start_day() {
 
     let fixture = common::Fixture::new();
     let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
-    let now = Local::now();
-    let yesterday = (now - chrono::Duration::days(1)).timestamp_millis();
-    let today = now.timestamp_millis();
+    // 用「昨天 / 今天」的本地正午构造时间戳：`now - 24h` 在 25 小时的
+    // 夏令时回拨日可能落回同一个本地日期，造成偶发假红。
+    let today_date = Local::now().date_naive();
+    let yesterday_date = today_date.pred_opt().expect("今天之前应有昨天");
+    let at_noon = |date: chrono::NaiveDate| {
+        Local
+            .with_ymd_and_hms(date.year(), date.month(), date.day(), 12, 0, 0)
+            .single()
+            .unwrap_or_else(|| panic!("{date} 的本地正午应可表示"))
+            .timestamp_millis()
+    };
+    let yesterday = at_noon(yesterday_date);
+    let today = at_noon(today_date);
     let make = |start_date: i64, spend: i64, role: &str| Statistics {
         start_date,
         spend,
@@ -736,16 +746,6 @@ fn a_session_spanning_midnight_counts_words_only_on_the_start_day() {
     dict.statistics.push(make(yesterday, 60_000, "start"));
     dict.statistics.push(make(today, 30_000, "end"));
 
-    let yesterday_date = Local
-        .timestamp_millis_opt(yesterday)
-        .single()
-        .expect("昨天可表示")
-        .date_naive();
-    let today_date = Local
-        .timestamp_millis_opt(today)
-        .single()
-        .expect("今天可表示")
-        .date_naive();
     assert_ne!(yesterday_date, today_date, "构造的两条记录必须跨天");
 
     let totals = daily_totals_for_dict(app.boot.base.study_dict().unwrap());
