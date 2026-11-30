@@ -116,7 +116,7 @@ impl DictResource {
             tags: self.tags.clone(),
             language: self.language_or_default().to_string(),
             cover: self.cover.clone(),
-            per_day_study_number: 20,
+            per_day_study_number: crate::domain::constants::DEFAULT_PER_DAY,
             // `custom` 必须跟着走：存档落盘前会清掉非自建词典的词表
             // （`BaseState::shake_common_dict`），标记丢了自建词典的词表
             // 就被清空了。

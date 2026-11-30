@@ -18,7 +18,8 @@ use crate::ui::shell::{self, Nav};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, display_width, fit_text};
 
-const RECENT_DAYS: usize = 14;
+/// 「最近 N 天」列表覆盖的自然日数量（文档里的 14 天由这里推导）。
+pub const RECENT_DAYS: usize = 14;
 /// 一行放 6 个概览卡片所需的内容宽度。
 const WIDE_TILE_WIDTH: u16 = 90;
 
