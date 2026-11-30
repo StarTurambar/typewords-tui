@@ -67,10 +67,17 @@ fn wide_sidebar_lists_the_articles_page() {
     let fixture = common::Fixture::new();
     let app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
     let text = render_text(&app, 120, 40);
-    let sidebar: Vec<&str> = text.lines().take(40).collect();
+    // 只看左侧 26 列的侧栏：旧写法扫整屏 40 行，正文里碰巧出现「文章」
+    // 也能让它绿。
+    let sidebar: Vec<String> = text
+        .lines()
+        .map(|line| slice_by_columns(line, 0, 25))
+        .collect();
     assert!(
-        sidebar.iter().any(|line| line.contains("文章")),
-        "侧栏应有「文章」入口"
+        sidebar
+            .iter()
+            .any(|line| line.contains("文章") && line.contains('2')),
+        "侧栏应有带数字键 2 的「文章」入口: {sidebar:?}"
     );
 }
 
