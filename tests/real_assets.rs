@@ -5,7 +5,9 @@
 //! 另一套资源，CI / 打包环境缺 `assets/` 时又假绿。真实资源守卫必须在
 //! 缺资源时失败。
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::Path;
 
 use typewords_tui::bootstrap;
 use typewords_tui::domain::rng;
@@ -13,21 +15,10 @@ use typewords_tui::domain::rng::shuffle;
 use typewords_tui::domain::study_task::create_study_task;
 use typewords_tui::paths::Paths;
 
-/// 仓库内置资源目录；缺失时直接失败，而不是跳过用例。
-fn repo_assets() -> PathBuf {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
-    assert!(
-        assets.join("list").join("word.json").is_file(),
-        "仓库内置资源缺失：{}（真实词库守卫不能静默通过）",
-        assets.display()
-    );
-    assets
-}
-
 fn paths_with(home: &Path) -> Paths {
     Paths {
         home: home.to_path_buf(),
-        assets: repo_assets(),
+        assets: common::repo_assets(),
     }
 }
 
@@ -154,5 +145,12 @@ fn real_article_catalog_matches_the_article_file() {
         .iter()
         .find(|book| book.en_name == "nce1")
         .expect("应内置《新概念英语1》");
-    assert_eq!(nce1.length, Some(5), "《新概念英语1》内置 5 篇文章");
+    // 不写死篇数：书目里的 length 已在上面的循环里与文件交叉校验，
+    // 这里只确认内置书确实有内容，文章维护（增删篇）时不用改用例。
+    let nce1_articles = typewords_tui::domain::article::load_articles(&paths, nce1)
+        .expect("读取《新概念英语1》的文章");
+    assert!(
+        !nce1_articles.is_empty(),
+        "《新概念英语1》应至少内置一篇文章"
+    );
 }

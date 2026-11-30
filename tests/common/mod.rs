@@ -173,6 +173,21 @@ impl Fixture {
 ///
 /// 真实资源用例不经过 `Fixture`（它自己建临时 home），共用这一份可以避免
 /// `Cli` 字面量在两处各写一遍、加字段时漏改其中一处。
+/// 仓库内置资源目录；缺失时直接失败（真实资源守卫不能静默跳过）。
+///
+/// 用 `CARGO_MANIFEST_DIR` 而不是 `locate_assets(None)`：后者受 CWD 与
+/// `TYPEWORDS_ASSETS` 影响，开发机会悄悄校验另一套资源，CI / 打包环境缺
+/// `assets/` 时又会静默跳过（issue #25 TQ-9）。
+pub fn repo_assets() -> PathBuf {
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    assert!(
+        assets.join("list").join("word.json").is_file(),
+        "仓库内置资源缺失：{}（真实资源守卫不能静默通过）",
+        assets.display()
+    );
+    assets
+}
+
 pub fn cli_for(paths: Paths) -> Cli {
     Cli {
         assets: Some(paths.assets),
