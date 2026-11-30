@@ -1,0 +1,87 @@
+# 临时验证用，验证完即关闭本 PR 并删除分支，不合并。
+#
+# release.yml 的 package 作业用 upload-artifact 上传归档、release 作业用
+# download-artifact 下载后按 manifest 计数发布。这条链路 CI 完全不覆盖
+# （ci.yml 不打包），dry-run 也跑不到 release 作业（它带 if: github.event_name == 'push'），
+# 所以依赖升级只能在这里提前验一遍：用与 release.yml 完全相同的入参
+# （多 artifact、path 通配、if-no-files-found: error、compression-level: 0、
+# download 侧 path: dist + merge-multiple: true），断言下载后是平铺结构。
+name: artifact-smoke
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  upload-a:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          echo "archive-a" > dist/typewords-tui-v0.0.0-a.tar.gz
+          echo "deadbeef  typewords-tui-v0.0.0-a.tar.gz" > dist/typewords-tui-v0.0.0-a.tar.gz.sha256
+          echo "a" > dist/manifest-a.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: a
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/manifest-*.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  upload-b:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          echo "archive-b" > dist/typewords-tui-v0.0.0-b.tar.gz
+          echo "cafebabe  typewords-tui-v0.0.0-b.tar.gz" > dist/typewords-tui-v0.0.0-b.tar.gz.sha256
+          echo "b" > dist/manifest-b.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: b
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/manifest-*.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  download:
+    needs: [upload-a, upload-b]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Assert merged flat layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l dist
+          for f in \
+            typewords-tui-v0.0.0-a.tar.gz \
+            typewords-tui-v0.0.0-a.tar.gz.sha256 \
+            typewords-tui-v0.0.0-b.tar.gz \
+            typewords-tui-v0.0.0-b.tar.gz.sha256 \
+            manifest-a.txt \
+            manifest-b.txt ; do
+            [ -f "dist/$f" ] || { echo "缺少 dist/$f" >&2; exit 1; }
+          done
+          if [ -n "$(find dist -mindepth 1 -maxdepth 1 -type d)" ]; then
+            echo "dist/ 下出现子目录：merge-multiple 没有平铺" >&2
+            exit 1
+          fi
+          grep -q archive-a dist/typewords-tui-v0.0.0-a.tar.gz
+          grep -q archive-b dist/typewords-tui-v0.0.0-b.tar.gz
+          echo "OK: upload-artifact@v7 -> download-artifact@v8 配对可用，且 merge-multiple 平铺"
