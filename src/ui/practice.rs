@@ -97,13 +97,7 @@ pub fn layout(app: &App, session: &PracticeSession, area: Rect, theme: &Theme) -
 
     let inner_width = body.width.saturating_sub(4) as usize;
     // 以本轮最长的单词决定是否 2 倍放大，避免同一轮里字号忽大忽小
-    let longest = session
-        .data
-        .words
-        .iter()
-        .map(|word| word.word.chars().count())
-        .max()
-        .unwrap_or(0);
+    let longest = longest_word_width(&session.data.words);
     let max_letters_for_2x = (inner_width + 2) / (GLYPH_WIDTH * 2 + 2);
     let use_big = app.boot.settings.tui_big_word
         && longest > 0
@@ -198,6 +192,19 @@ pub fn layout(app: &App, session: &PracticeSession, area: Rect, theme: &Theme) -
 }
 
 /// 练习页的鼠标目标：底部动作按钮、词表侧栏的每一行、状态行里的「第 N 组」。
+/// 本轮最长词条的**显示列数**，决定能不能用 2 倍大字。
+///
+/// 必须按显示宽度而不是字符数：CJK / 全角词条（用户自建词库允许）的列数是
+/// 字符数的两倍，「中文」按 `chars().count()` 只算 2 列、实际占 4 列，会误判
+/// 「放得下 2 倍大字」。宽度一律走 `unicode-width`，与折行 / 截断 / 命中同一套。
+fn longest_word_width(words: &[Word]) -> usize {
+    words
+        .iter()
+        .map(|word| display_width(&word.word))
+        .max()
+        .unwrap_or(0)
+}
+
 pub fn targets(app: &App, area: Rect) -> Vec<Target> {
     let Some(session) = app.session.as_ref() else {
         return Vec::new();
@@ -960,4 +967,24 @@ fn render_word_list(
         ratatui::widgets::List::new(items).block(practice_block(" 词表 ", theme)),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CJK 词条按显示列数算：「中文」是 2 个字符、4 列。
+    ///
+    /// 用 `chars().count()` 时会得到 2，于是比 `max_letters_for_2x` 时误判
+    /// 「放得下 2 倍大字」，实际渲染溢出到普通文本。
+    #[test]
+    fn longest_word_width_counts_cjk_as_two_columns() {
+        let words = vec![Word::new("cat"), Word::new("中文")];
+        assert_eq!(longest_word_width(&words), 4);
+    }
+
+    #[test]
+    fn longest_word_width_is_zero_for_an_empty_round() {
+        assert_eq!(longest_word_width(&[]), 0);
+    }
 }
