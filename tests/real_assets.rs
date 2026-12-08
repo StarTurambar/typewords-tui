@@ -10,6 +10,7 @@ mod common;
 use std::path::Path;
 
 use typewords_tui::bootstrap;
+use typewords_tui::domain::catalog::Catalog;
 use typewords_tui::domain::rng;
 use typewords_tui::domain::rng::shuffle;
 use typewords_tui::domain::study_task::create_study_task;
@@ -104,6 +105,68 @@ fn real_dict_session_saves_and_reloads() {
     restored.start_practice();
     assert_eq!(restored.screen, typewords_tui::app::Screen::Practice);
     assert!(restored.session.is_some());
+}
+
+/// 内置词库登记的 `length` 必须等于词条文件里的实际词数。
+///
+/// 还没打开过的词库，词库页与主页「推荐」只读目录里的登记值；打开后又按词条数
+/// 显示。两者不一致时同一本词库在两处各显示一个数（文章书目当年就栽在同一个坑
+/// 里，见下面的文章测试）。这里对每一本内置词库交叉校验一次。
+#[test]
+fn builtin_word_lists_match_their_registered_length() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_with(home.path());
+    let catalog = Catalog::load(&paths).expect("词库目录");
+    assert!(
+        !catalog.resources().is_empty(),
+        "资源目录应至少登记一本词库"
+    );
+    for resource in catalog.resources() {
+        let words = catalog
+            .load_words(resource)
+            .unwrap_or_else(|error| panic!("读取《{}》的词条失败: {error:#}", resource.name));
+        assert!(!words.is_empty(), "《{}》的词条文件不应为空", resource.name);
+        assert_eq!(
+            words.len(),
+            resource.length,
+            "《{}》登记 {} 词，词条文件里有 {} 词",
+            resource.name,
+            resource.length,
+            words.len()
+        );
+    }
+}
+
+/// 随仓库分发的内置词库不得包含词典的例句与词源。
+///
+/// 例句（含译文）与词源是词典的表达性内容，本仓库只分发事实性的词表本身
+/// （单词 / 音标 / 释义）；CET-4 是早期同步的完整词库，保持原样不在此守卫内。
+#[test]
+fn builtin_word_lists_do_not_ship_dictionary_examples() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = paths_with(home.path());
+    let catalog = Catalog::load(&paths).expect("词库目录");
+    for resource in catalog.resources() {
+        if resource.en_name == "cet4" {
+            continue;
+        }
+        let file = catalog.dict_file(resource).expect("内置词库文件");
+        let entries: Vec<serde_json::Value> = serde_json::from_str(
+            &std::fs::read_to_string(&file)
+                .unwrap_or_else(|error| panic!("读取 {} 失败: {error}", file.display())),
+        )
+        .unwrap_or_else(|error| panic!("解析 {} 失败: {error}", file.display()));
+        for entry in entries {
+            let word = entry["word"].as_str().unwrap_or_default();
+            for field in ["sentences", "etymology"] {
+                assert!(
+                    entry.get(field).is_none(),
+                    "《{}》的 {word} 带了 {field}：内置词库只保留单词 / 音标 / 释义",
+                    resource.name
+                );
+            }
+        }
+    }
 }
 
 /// 仓库内置文章书目必须和文章文件对得上：书本行写「N 篇」，就要能列出 N 篇。
