@@ -137,12 +137,15 @@ fn builtin_word_lists_match_their_registered_length() {
     }
 }
 
-/// 随仓库分发的内置词库不得包含词典的例句与词源。
+/// 随仓库分发的内置词库只保留单词 / 音标 / 释义。
 ///
-/// 例句（含译文）与词源是词典的表达性内容，本仓库只分发事实性的词表本身
-/// （单词 / 音标 / 释义）；CET-4 是早期同步的完整词库，保持原样不在此守卫内。
+/// 例句（含译文）、词源、同义词、短语、派生词都是词典的表达性内容，本仓库只分发
+/// 事实性的词表本身；CET-4 是早期同步的完整词库，保持原样不在此守卫内。按字段
+/// 白名单而不是黑名单来查：黑名单漏一个字段（当年 `synos` / `phrases` 就没覆盖）
+/// 就等于没守卫。
 #[test]
 fn builtin_word_lists_do_not_ship_dictionary_examples() {
+    const ALLOWED: [&str; 5] = ["id", "word", "phonetic0", "phonetic1", "trans"];
     let home = tempfile::tempdir().unwrap();
     let paths = paths_with(home.path());
     let catalog = Catalog::load(&paths).expect("词库目录");
@@ -158,13 +161,26 @@ fn builtin_word_lists_do_not_ship_dictionary_examples() {
         .unwrap_or_else(|error| panic!("解析 {} 失败: {error}", file.display()));
         for entry in entries {
             let word = entry["word"].as_str().unwrap_or_default();
-            for field in ["sentences", "etymology"] {
+            let object = entry
+                .as_object()
+                .unwrap_or_else(|| panic!("《{}》的 {word} 不是 JSON 对象", resource.name));
+            for key in object.keys() {
                 assert!(
-                    entry.get(field).is_none(),
-                    "《{}》的 {word} 带了 {field}：内置词库只保留单词 / 音标 / 释义",
+                    ALLOWED.contains(&key.as_str()),
+                    "《{}》的 {word} 带了 {key}：内置词库只保留单词 / 音标 / 释义",
                     resource.name
                 );
             }
+            // 只剩五个字段时，释义就是这一条的全部信息；空释义等于给用户一个
+            // 只有拼写的词条（`voa.json` 的 truce 曾经如此）。
+            assert!(
+                object
+                    .get("trans")
+                    .and_then(|trans| trans.as_array())
+                    .is_some_and(|trans| !trans.is_empty()),
+                "《{}》的 {word} 没有释义：只保留单词 / 音标 / 释义时不能留空",
+                resource.name
+            );
         }
     }
 }

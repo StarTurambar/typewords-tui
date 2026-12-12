@@ -209,7 +209,7 @@ Web 备份 data.json                        TUI 数据目录
 
 ### 7.1 词库与文章同步
 
-`node scripts/sync-assets.mjs --source <TypeWords 仓库路径>` 会先删除本地 `assets/`，再复制上游 `public/list/word.json`、`public/list/article.json`、`public/dicts/en/word/` 与 `public/dicts/en/article/`。当前仓库只提交 CET-4（2607 词）与《新概念英语1》（5 篇）；同步后跑 `cargo test`，尤其 `tests/real_assets.rs`。命令细节见 [开发指南](development.md)，资源格式见 [存档与数据格式](persistence.md)。
+`node scripts/sync-assets.mjs --source <TypeWords 仓库路径>` 会先删除本地 `assets/`，再复制上游 `public/list/word.json`、`public/list/article.json`、`public/dicts/en/word/` 与 `public/dicts/en/article/`。当前仓库提交 CET-4（2607 词）与《新概念英语1》（5 篇）；另有 CET-6（2345 词）、VOA 基础词库（1503 词）、计算机专用英语（1665 词）三本只保留单词 / 音标 / 释义的词库，它们不是这个脚本的产物，同步会把它们连同 `list/word.json` 里的登记行一起删掉，需要按[开发指南](development.md)第 7 节的规则重新生成并登记。同步后跑 `cargo test`，尤其 `tests/real_assets.rs`。命令细节见 [开发指南](development.md)，资源格式见 [存档与数据格式](persistence.md)。
 
 ### 7.2 上游升级时的比对清单
 

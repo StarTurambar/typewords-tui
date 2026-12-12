@@ -1267,29 +1267,42 @@ fn screenshot_count(root: &Path) -> usize {
         .count()
 }
 
-/// 内置词库 / 文章的登记条数与词条文件字节数（`assets/` 是运行期只读资源）。
-fn asset_counts(root: &Path) -> (u64, u64, String) {
+/// 内置词库的登记值与词条文件字节数（`assets/` 是运行期只读资源）。
+///
+/// 返回 `word.json` 里每一本的 `(enName, 登记词数, 千分位字节数)`，外加文章书目的篇数。
+fn asset_counts(root: &Path) -> (Vec<(String, u64, String)>, u64) {
     let read = |name: &str| -> Vec<serde_json::Value> {
         let text = fs::read_to_string(root.join("assets/list").join(name))
             .unwrap_or_else(|err| panic!("读取 assets/list/{name} 失败: {err}"));
         serde_json::from_str(&text)
             .unwrap_or_else(|err| panic!("解析 assets/list/{name} 失败: {err}"))
     };
-    let word = read("word.json")
+    let dicts = read("word.json")
         .into_iter()
-        .find(|entry| entry["enName"] == "cet4")
-        .expect("word.json 应登记 cet4");
-    let article = read("article.json")
+        .map(|entry| {
+            let en_name = entry["enName"]
+                .as_str()
+                .unwrap_or_else(|| panic!("word.json 的每条都应有 enName"))
+                .to_string();
+            let file = entry["url"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{en_name} 应有 url"));
+            let bytes = fs::metadata(root.join("assets/dicts/en/word").join(file))
+                .unwrap_or_else(|err| panic!("{en_name} 的词条文件应存在: {err}"))
+                .len();
+            let length = entry["length"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{en_name} 的 length 应是数字"));
+            (en_name, length, thousands(bytes))
+        })
+        .collect::<Vec<_>>();
+    let articles = read("article.json")
         .into_iter()
         .find(|entry| entry["enName"] == "nce1")
-        .expect("article.json 应登记 nce1");
-    let file = word["url"].as_str().expect("cet4 应有 url");
-    let bytes = fs::metadata(root.join("assets/dicts/en/word").join(file))
-        .expect("CET-4 词条文件应存在")
-        .len();
-    let words = word["length"].as_u64().expect("length 应是数字");
-    let articles = article["length"].as_u64().expect("length 应是数字");
-    (words, articles, thousands(bytes))
+        .expect("article.json 应登记 nce1")["length"]
+        .as_u64()
+        .expect("length 应是数字");
+    (dicts, articles)
 }
 
 /// 4487640 → "4,487,640"（文档里就是这么写的）。
@@ -1349,7 +1362,13 @@ fn documented_counts_match_the_code() {
     let screens = enum_variants(&rust_file(&root.join("src/app/mod.rs")), "Screen");
     let overlays = pub_fn_count(&rust_file(&root.join("src/ui/overlays.rs")), "render_");
     let screenshots = screenshot_count(&root);
-    let (words, articles, bytes) = asset_counts(&root);
+    let (dicts, articles) = asset_counts(&root);
+    let cet4 = dicts
+        .iter()
+        .find(|(en_name, _, _)| en_name == "cet4")
+        .expect("word.json 应登记 cet4");
+    let words = cet4.1;
+    let bytes = cet4.2.clone();
     // 高级 FSRS 页里「有 UI 且生效」的项：数值 / 开关行（21 个权重按一组、
     // 恢复默认行不算）。
     let adv_items = adv_rows - weights - 1;
@@ -1388,6 +1407,15 @@ fn documented_counts_match_the_code() {
     let group = GROUP_SIZE;
     let recent = RECENT_DAYS;
     let tail = LOG_TAIL_LINES;
+    // 另外三本只保留单词 / 音标 / 释义的词库：登记词数在四份文档与 CLAUDE.md 里重复。
+    let count_of = |name: &str| -> u64 {
+        dicts
+            .iter()
+            .find(|(en_name, _, _)| en_name == name)
+            .unwrap_or_else(|| panic!("word.json 应登记 {name}"))
+            .1
+    };
+    let (cet6, voa, it) = (count_of("cet6"), count_of("voa"), count_of("itVocabulary"));
 
     let claims: Vec<(&str, String)> = vec![
         // 设置页：行 / 配置项 / 动作项 / 分区
@@ -1524,6 +1552,38 @@ fn documented_counts_match_the_code() {
             format!("《新概念英语1》（{articles} 篇）"),
         ),
         ("CLAUDE.md", format!("{words} 词")),
+        // 另外三本内置词库：词数与登记行在四份文档里重复
+        ("docs/architecture.md", format!("CET6_T.json（{cet6} 词）")),
+        ("docs/architecture.md", format!("voa.json（{voa} 词）")),
+        (
+            "docs/architecture.md",
+            format!("itVocabulary.json（{it} 词）"),
+        ),
+        ("CLAUDE.md", format!("CET-6 {cet6} 词")),
+        ("docs/development.md", format!("CET-6（{cet6} 词）")),
+        ("docs/development.md", format!("VOA 基础词库（{voa} 词）")),
+        ("docs/development.md", format!("计算机专用英语（{it} 词）")),
+        ("docs/upstream-parity.md", format!("CET-6（{cet6} 词）")),
+        (
+            "docs/upstream-parity.md",
+            format!("VOA 基础词库（{voa} 词）"),
+        ),
+        (
+            "docs/upstream-parity.md",
+            format!("计算机专用英语（{it} 词）"),
+        ),
+        (
+            "docs/persistence.md",
+            format!("`2` / `cet6` / `CET6_T.json` / {cet6}"),
+        ),
+        (
+            "docs/persistence.md",
+            format!("`131` / `voa` / `voa.json` / {voa}"),
+        ),
+        (
+            "docs/persistence.md",
+            format!("`250` / `itVocabulary` / `itVocabulary.json` / {it}"),
+        ),
     ];
 
     let mut missing = Vec::new();
