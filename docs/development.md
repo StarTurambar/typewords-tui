@@ -129,10 +129,11 @@ cargo run --quiet --example shot -- practice 120 40 dark --plain                
 
 ## 7. 词库资源维护
 
-- 运行期只读资源：`assets/list/word.json`（词库目录）、`assets/dicts/en/word/*.json`（词条）、`assets/list/article.json`（文章书目）、`assets/dicts/en/article/*.json`（文章）。当前内置 CET-4（2607 词，4,487,640 字节）与《新概念英语1》（5 篇）。
-- 同步上游（需 Node）：`node scripts/sync-assets.mjs --source ../TypeWords`。脚本先删除整个 `assets/`，再从上游 `public/` 复制 `list/word.json`、`list/article.json`、`dicts/en/word/`、`dicts/en/article/`；源路径可用 `--source` / `TYPEWORDS_SOURCE`，输出目录可用 `--out`。
+- 运行期只读资源：`assets/list/word.json`（词库目录）、`assets/dicts/en/word/*.json`（词条）、`assets/list/article.json`（文章书目）、`assets/dicts/en/article/*.json`（文章）。当前内置 CET-4（2607 词，4,487,640 字节）与《新概念英语1》（5 篇），另有 CET-6（2345 词）、VOA 基础词库（1503 词）、计算机专用英语（1665 词）。
+- 同步上游（需 Node）：`node scripts/sync-assets.mjs --source ../TypeWords`。脚本先删除整个 `assets/`，再从上游 `public/` 复制 `list/word.json`、`list/article.json`、`dicts/en/word/`、`dicts/en/article/`；源路径可用 `--source` / `TYPEWORDS_SOURCE`，输出目录可用 `--out`。**同步会覆盖整个 `assets/`**：整理进来的 CET-6 / VOA / 计算机专用英语与 `list/word.json` 里对应的三行会被一起删掉，需要按上面的规则重新生成并登记。
 - 文章书目 `assets/list/article.json` 的 `length` 要与对应文章文件的篇数一致：运行时 `domain::article` 会用文件实际篇数校准，但数据本身仍应写对，`tests/real_assets.rs` 会校验。同步后跑 `cargo test`（尤其该测试），并在提交信息里写明上游来源与日期。
-- 词库资源已提交进仓库，运行与测试不需要 Node；用户侧导入走 `tw import-dict`（写入用户数据目录），不要把用户数据提交进仓库。词库数据遵循上游的 GPL-3.0。
+- 词库资源已提交进仓库，运行与测试不需要 Node；用户侧导入走 `tw import-dict`（写入用户数据目录），不要把用户数据提交进仓库。**来源与许可**：上游公开仓库里的资源随 GPL-3.0 分发，而官网 CDN（`files.typewords.cc`）上的官方词库与文章不在该仓库内、也没有单独的开放数据许可（官网用户协议声明内容受知识产权保护）。因此本仓库只收录两类：① 选择本身是事实性的词表——国家考试大纲词表（CET-6）、公共领域来源的 VOA 基础词表、通用 IT 词汇，且只保留单词 / 音标 / 释义；② 上游公开仓库随包分发、已在本仓库历史里的 CET-4 与《新概念英语1》。**不收录**《新概念英语》2–4 册正文（培生 / 外研社授权教材）与任何品牌商业词书（牛津、朗文、麦克米伦、韦氏、红宝书、恋练有词、张红岩、王陆、雅思词汇真经、多邻国等）。例句、词源、同义词、短语属于词典的表达性内容，即使来源词表可以收录也不进仓库。
+- 从 `files.typewords.cc` 快照（2026-11-15）整理词库时，先按上面的规则选表，再只保留 `id` / `word` / `phonetic0` / `phonetic1` / `trans` 五个字段重新生成词条文件（`CET6_T.json` / `voa.json` / `itVocabulary.json` 就是这样来的：4.0 MB → 0.66 MB、2.8 MB → 0.62 MB、0.58 MB → 0.33 MB）；`assets/list/word.json` 的 `length` 必须等于裁剪后的实际词数，`type` 一律写 `"word"`（上游的 `"special_word"` 会被 `Catalog::load` 过滤掉），最后跑 `cargo test --locked --test real_assets`。
 - FSRS 黄金样本：`tests/fixtures/fsrs_golden.json` 由上游 ts-fsrs 生成。上游升级或改动 FSRS 行为后，在上游仓库 `pnpm install`，再执行 `TYPEWORDS_UPSTREAM=<上游目录> node tools/fsrs_golden.mjs > tests/fixtures/fsrs_golden.json`；脚本只读上游 `node_modules/ts-fsrs`，生成后必须让 `cargo test --locked --test fsrs_parity` 通过。
 
 ## 8. CI 与发布

@@ -276,13 +276,13 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 | `custom` | 用户自建 / 导入标记（从 `extra` 读取，`DictResource::is_custom`） |
 | `version` / `cover` / 其它 | 不参与 TUI 逻辑，未知字段忽略 |
 
-内置文件只有一本：`id = 1`、`enName = "cet4"`、`url = "CET4_T.json"`、`length = 2607`。
+内置四本，`id` / `enName` / `url` / `length` 分别是 `1` / `cet4` / `CET4_T.json` / 2607，`2` / `cet6` / `CET6_T.json` / 2345，`131` / `voa` / `voa.json` / 1503，`250` / `itVocabulary` / `itVocabulary.json` / 1665。除 CET-4 外，其余三本随仓库分发的词条只保留 `id` / `word` / `phonetic0` / `phonetic1` / `trans` 五个字段（来源与裁剪理由见[开发指南](development.md)第 7 节）。
 
 ### 8.2 `<assets>/dicts/en/word/*.json`
 
 顶层是词条数组，`src/domain/types.rs` 的 `Word` 只读取：`id`（数字 / 字符串 / 缺省，统一转字符串）、`word`（本体，`trim` 为空即被过滤）、`phonetic0` / `phonetic1`（英式 / 美式音标）、`trans`（`{ pos, cn }`）、`sentences` / `phrases`（`{ c, cn }`）、`synos`（`{ pos, cn, ws }`）、`relWords`（`{ root, rels }`）、`etymology`（`{ t, d }`）、`custom`。缺省数组按空处理，`inflections`、`e2e` 等未建模字段静默忽略。
 
-仓库内置 CET-4 为 `assets/dicts/en/word/CET4_T.json`：2607 词、约 4.5 MB，首词 `cancel`（`tests/real_assets.rs` 固定）。词条文件存在但没有可用单词不算错误（新建的自建词典一开始就是空的）；文件缺失才报 `找不到词库文件`。
+仓库内置 CET-4 为 `assets/dicts/en/word/CET4_T.json`：2607 词、约 4.5 MB，首词 `cancel`（`tests/real_assets.rs` 固定）。其余三本（`CET6_T.json`、`voa.json`、`itVocabulary.json`）只有单词、音标与释义，`sentences` / `etymology` / `synos` / `phrases` / `relWords` 缺省为空数组，界面按空处理。词条文件存在但没有可用单词不算错误（新建的自建词典一开始就是空的）；文件缺失才报 `找不到词库文件`。
 
 ### 8.3 目录合并与文件优先级
 

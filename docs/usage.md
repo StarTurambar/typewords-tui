@@ -22,7 +22,7 @@ typewords-tui 是 TypeWords 的终端客户端：在终端里选词库、按 FSR
 | macOS Apple Silicon（macOS 11+） | `typewords-tui-vX.Y.Z-aarch64-apple-darwin.tar.gz` | `tw` |
 | macOS Intel（macOS 11+） | `typewords-tui-vX.Y.Z-x86_64-apple-darwin.tar.gz` | `tw` |
 
-解压后得到 `typewords-tui-vX.Y.Z-<target>/` 目录，内含可执行文件、`assets/`（只读资源：`list/word.json` 与 `dicts/`，内置 CET-4）、`docs/`、`README.md` 与 `LICENSE`；程序自动使用同级的 `assets/`（必须与可执行文件同级，否则用 `--assets` 指定）。每个归档旁的 `.sha256` 内容为 `<sha256>  <归档名>`，Release 另附聚合文件 `SHA256SUMS`（`sha256sum -c SHA256SUMS` 可一次校验全部归档）；Windows 把 `Get-FileHash` 的输出与 `.sha256` 里的值对照（输出为大写，比较时忽略大小写）。先校验哈希再运行：
+解压后得到 `typewords-tui-vX.Y.Z-<target>/` 目录，内含可执行文件、`assets/`（只读资源：`list/word.json` 与 `dicts/`，内置 CET-4 / CET-6 / VOA 基础词库 / 计算机专用英语）、`docs/`、`README.md` 与 `LICENSE`；程序自动使用同级的 `assets/`（必须与可执行文件同级，否则用 `--assets` 指定）。每个归档旁的 `.sha256` 内容为 `<sha256>  <归档名>`，Release 另附聚合文件 `SHA256SUMS`（`sha256sum -c SHA256SUMS` 可一次校验全部归档）；Windows 把 `Get-FileHash` 的输出与 `.sha256` 里的值对照（输出为大写，比较时忽略大小写）。先校验哈希再运行：
 
 Windows（PowerShell）：
 

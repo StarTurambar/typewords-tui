@@ -94,7 +94,7 @@ serde 约定：结构体普遍 `#[serde(default, rename_all = "camelCase")]`；`
 ## 上游与资源
 
 - 上游 `zyronon/TypeWords` 的本地解包快照可能位于 `target/upstream/`（被 `.gitignore` 忽略，全新克隆没有），做功能对齐时可参考其 `app/**`；`docs/upstream-parity.md` 记录了对照基线与「已对齐 / 部分 / 行为不同 / 缺失 / TUI 独有」的判定结论，结论只以源码为准。
-- `assets/` 是运行期只读资源：`list/word.json`（词库目录）+ `dicts/en/word/*.json`（内置 CET-4，2607 词，约 4.5 MB）+ `list/article.json` + `dicts/en/article/*.json`（《新概念英语1》，5 篇）。发布包中 `assets/` 必须与可执行文件同级（Windows 为 `tw.exe`，Linux / macOS 为 `tw`），否则用 `--assets` 指定。
+- `assets/` 是运行期只读资源：`list/word.json`（词库目录）+ `dicts/en/word/*.json`（内置 CET-4，2607 词，约 4.5 MB；另有 CET-6 2345 词、VOA 基础词库 1503 词、计算机专用英语 1665 词，这三本只保留单词 / 音标 / 释义）+ `list/article.json` + `dicts/en/article/*.json`（《新概念英语1》，5 篇）。发布包中 `assets/` 必须与可执行文件同级（Windows 为 `tw.exe`，Linux / macOS 为 `tw`），否则用 `--assets` 指定。
 - 新增词库无需改代码：把 JSON 放进 `assets/dicts/en/word/` 并登记 `assets/list/word.json`，或走 `tw import-dict`（写入用户数据目录）。
 
 ## 约定
