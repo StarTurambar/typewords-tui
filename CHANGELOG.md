@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-21
+
+这一版把内置词库从一本增加到四本，练习流程与存档格式不变（`dict.json` v4、`setting.json` v23、`practice-word.json` v2、`practice-article.json` v1），与 0.5.0 互通。
+
 ### 新增
 
 - **内置词库从一本增加到四本**：CET-4 之外再随包分发 CET-6（2345 词）、VOA 基础词库（1503 词）与计算机专用英语（1665 词），词库页、主页「推荐」与 `tw --dict cet6` / `voa` / `itVocabulary` 都能直接选用。三本词库取自 TypeWords 官方词库（2026-11-15 快照），只保留单词、音标与释义——例句、词源、同义词、短语是商业词典的表达性内容，不随仓库分发；《新概念英语》2–4 册正文与品牌商业词书（牛津、朗文、麦克米伦、韦氏、红宝书、恋练有词、张红岩、王陆、雅思词汇真经、多邻国等）因授权问题一律未收录。选表依据与字段裁剪规则见[开发指南](docs/development.md)。
@@ -268,7 +272,8 @@
 - **断点续练**：练习游标写入 `practice-word.json`，重启后恢复到同一词、同一阶段。
 - **命令行**：`tw doctor` / `tw task` / `tw import-dict`，以及 `--assets` / `--home` / `--dict` / `--mode` / `--theme` / `--seed` / `--reset-practice`。
 
-[Unreleased]: https://github.com/StarTurambar/typewords-tui/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/StarTurambar/typewords-tui/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/StarTurambar/typewords-tui/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/StarTurambar/typewords-tui/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/StarTurambar/typewords-tui/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/StarTurambar/typewords-tui/compare/v0.4.0...v0.4.1
