@@ -336,7 +336,8 @@ FSRS（fsrs.rs + scheduler.rs）：
 - timer 以 1 秒节拍累加片段；180 秒无操作自动暂停；跨天时按本地自然日拆分片段。
 - flush_stat_to_store 在结算时把 PracticeState 写入 dict.statistics；跨天会话按 start / middle / end 角色拆分，计数只归开始日，时长按天累加。
 - daily_totals 遍历全部词典的 statistics，按本地日期聚合；计数只取 single / start / 缺失角色的记录，避免跨天重复。
-- 中途退出时统计留在缓存；开新一轮或清空进度时用 flush_practice_stats 兜底，stats_recorded 保证同一轮只记一次。
+- 中途退出时统计留在缓存。开新一轮、在界面清空进度或切换词典时，flush_practice_stats 将统计写入原练习词典，stats_recorded 保证同一轮只记一次。
+- 存在单词断点时，切换词典（含启动参数 `--dict`）会先保存统计和新选择，再删除单词断点。若删除失败，程序会保留原选择并尝试将原统计写回存档。
 
 文章（article.rs）：
 

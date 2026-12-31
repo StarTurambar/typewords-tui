@@ -152,6 +152,261 @@ fn resuming_practice_restores_the_stat_snapshot() {
     assert_eq!(app.stat.spend, spend_before, "恢复后应保留断点里的用时");
 }
 
+fn interrupt_word_practice(app: &mut app::App) {
+    press(app, KeyCode::Enter);
+    press(app, KeyCode::Tab);
+    // 固定一段过去的练习，断点之后停留在主页的时间不算在内。
+    app.stat.spend = 5000;
+    app.stat.total = 7;
+    app.stat.wrong = 2;
+    app.stat.start_date = 1_704_110_400_000;
+    app.stat.segments = vec![[app.stat.start_date, app.stat.start_date + 5000]];
+    press_ctrl_c(app);
+    assert!(app.has_saved_practice());
+    assert!(app.boot.base.study_dict().unwrap().statistics.is_empty());
+}
+
+#[test]
+fn switching_dicts_then_starting_practice_records_only_the_previous_dict() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let previous = app.boot.base.study_dict_index().unwrap();
+    // 收藏和原词典的词完全重叠，不能误用上轮断点。
+    let target = app.dict_entry_at(0).unwrap().index;
+    app.boot.base.word.book_list[target].words = fixture.words();
+    interrupt_word_practice(&mut app);
+    app.activate_dict(0);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.screen, app::Screen::Practice);
+    assert_eq!(app.stat.spend, 0);
+    assert!(app.boot.base.study_dict().unwrap().statistics.is_empty());
+    let stats = &app.boot.base.word.book_list[previous].statistics;
+    assert_eq!(stats.len(), 1);
+    assert_eq!(
+        (stats[0].spend, stats[0].total, stats[0].wrong),
+        (5000, 7, 2)
+    );
+}
+
+#[test]
+fn switching_dicts_then_quitting_saves_stats_and_keeps_the_article_cache() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let previous = app.boot.base.study_dict_index().unwrap();
+    interrupt_word_practice(&mut app);
+    // 文章跟打重置内存中的统计，切换词典时仍要结算单词断点。
+    app.open_articles();
+    press(&mut app, KeyCode::Enter);
+    type_sentence(&mut app, "Hello there.");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, app::Screen::Home);
+    app.activate_dict(0);
+    app.apply_action(app::Action::QuitRequest);
+    app.apply_action(app::Action::ConfirmAccept);
+    assert!(app.quit);
+    let saved = app.store.load_dict().value;
+    assert!(saved.study_dict().unwrap().statistics.is_empty());
+    let stats = &saved.word.book_list[previous].statistics;
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].spend, 5000);
+    assert!(app.store.load_practice().value.is_none());
+    assert!(app.store.load_practice_article().value.is_some());
+}
+
+#[test]
+fn switching_dicts_from_the_word_manager_after_restart_uses_the_saved_stats() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    interrupt_word_practice(&mut app);
+    drop(app);
+
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let previous = app.boot.base.study_dict_index().unwrap();
+    press(&mut app, KeyCode::Char('d'));
+    app.dict_cursor = 0;
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.screen, app::Screen::Words);
+    assert!(!app.has_saved_practice());
+    assert_eq!(
+        app.boot.base.word.book_list[previous].statistics[0].spend,
+        5000
+    );
+}
+
+#[test]
+fn switching_dicts_keeps_the_checkpoint_when_the_dict_is_readonly() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let previous = app.dict_entry_of_study();
+    interrupt_word_practice(&mut app);
+    app.boot.readonly_dict = true;
+    app.activate_dict(0);
+    assert_eq!(app.dict_entry_of_study(), previous);
+    assert!(app.has_saved_practice());
+    assert!(app.store.load_practice().value.is_some());
+    assert!(app.boot.base.study_dict().unwrap().statistics.is_empty());
+}
+
+#[test]
+fn switching_dicts_on_startup_does_not_resume_the_old_round_in_a_new_dict() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let previous = app.boot.base.study_dict_index().unwrap();
+    let target = app.dict_entry_at(0).unwrap().index;
+    app.boot.base.word.book_list[target].words = fixture.words();
+    interrupt_word_practice(&mut app);
+    drop(app);
+
+    let mut cli = fixture.cli();
+    cli.dict = Some("wordCollect".into());
+    let mut app = app::build_for_test(fixture.paths(), cli).unwrap();
+    assert_eq!(app.boot.base.study_dict_index(), Some(target));
+    assert!(!app.has_saved_practice());
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.stat.spend, 0);
+    let saved = app.store.load_dict().value;
+    assert_eq!(saved.word.book_list[previous].statistics[0].spend, 5000);
+    assert!(saved.word.book_list[target].statistics.is_empty());
+}
+
+#[test]
+fn switching_dicts_retries_after_a_failed_save_without_double_counting() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let previous = app.boot.base.study_dict_index().unwrap();
+    interrupt_word_practice(&mut app);
+    // 用临时目录阻止原子替换，连有管理员权限的测试进程也会失败。
+    let path = app.store.file_path("dict.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    app.activate_dict(0);
+    assert_eq!(app.boot.base.study_dict_index(), Some(previous));
+    assert!(app.boot.base.study_dict().unwrap().statistics.is_empty());
+    assert!(app.has_saved_practice());
+    assert!(app.store.load_practice().value.is_some());
+    std::fs::remove_dir(&path).unwrap();
+    app.activate_dict(0);
+    assert!(app.store.load_practice().value.is_none());
+    let saved = app.store.load_dict().value;
+    let stats = &saved.word.book_list[previous].statistics;
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].spend, 5000);
+}
+
+#[cfg(windows)]
+#[test]
+fn switching_dicts_rolls_back_if_the_checkpoint_cannot_be_read_or_removed() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let previous = app.boot.base.study_dict_index();
+    interrupt_word_practice(&mut app);
+    drop(app);
+    // 模拟同步软件在启动后占用断点，分别禁止删除和读取。
+    for mode in [1, 4] {
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .share_mode(mode)
+            .open(app.store.file_path("practice-word.json"))
+            .unwrap();
+        app.activate_dict(0);
+        assert_eq!(app.boot.base.study_dict_index(), previous);
+        drop(lock);
+        assert!(app.store.load_practice().value.is_some());
+    }
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    assert_eq!(app.boot.base.study_dict_index(), previous);
+    assert!(app.boot.base.study_dict().unwrap().statistics.is_empty());
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.stat.spend, 5000);
+}
+
+#[test]
+fn resetting_or_starting_fresh_after_restart_records_the_saved_round() {
+    for reset in [true, false] {
+        let fixture = common::Fixture::new();
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        interrupt_word_practice(&mut app);
+        drop(app);
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        if reset {
+            app.confirm = Some(app::ConfirmState::new(
+                "",
+                app::ConfirmAction::ResetPractice,
+            ));
+            app.apply_action(app::Action::ConfirmAccept);
+        } else {
+            app.start_free_practice();
+        }
+        let stats = &app.boot.base.study_dict().unwrap().statistics;
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].spend, 5000);
+    }
+}
+
+#[test]
+fn switching_dicts_preserves_saved_stats_before_repairing_the_target_progress() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let target = app.dict_entry_of_study().unwrap();
+    let previous = app.dict_entry_at(0).unwrap().index;
+    app.boot.base.word.book_list[previous].words = fixture.words();
+    app.activate_dict(0);
+    interrupt_word_practice(&mut app);
+    drop(app);
+
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    // 目标词典进度越界，加载时 normalize_study_progress 会清掉单词断点。
+    let index = app
+        .boot
+        .base
+        .word
+        .book_list
+        .iter()
+        .position(|dict| !dict.system)
+        .unwrap();
+    app.boot.base.word.book_list[index].last_learn_index = 100;
+    app.activate_dict(target);
+    assert_eq!(app.dict_entry_of_study(), Some(target));
+    assert_eq!(app.boot.base.word.book_list[previous].statistics.len(), 1);
+    assert!(app.boot.base.study_dict().unwrap().statistics.is_empty());
+}
+
+#[test]
+fn failed_switch_and_reselecting_the_same_dict_preserve_the_round() {
+    let fixture = common::Fixture::new();
+    std::fs::create_dir_all(fixture.home().join("list")).unwrap();
+    std::fs::write(
+        fixture.home().join("list/word.json"),
+        r#"[{"id":"missing","enName":"missing","name":"缺失","url":"missing.json","type":"word"}]"#,
+    )
+    .unwrap();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    let original = app.dict_entry_of_study().unwrap();
+    let missing = app
+        .dict_entries()
+        .iter()
+        .position(|d| d.id == "missing")
+        .unwrap();
+    interrupt_word_practice(&mut app);
+    for index in [missing, original] {
+        app.activate_dict(index);
+        assert_eq!(app.dict_entry_of_study(), Some(original));
+        assert!(app.has_saved_practice());
+        assert!(app.boot.base.study_dict().unwrap().statistics.is_empty());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.stat.spend, 5000);
+        press_ctrl_c(&mut app);
+    }
+    app.start_free_practice();
+    let stats = &app.boot.base.study_dict().unwrap().statistics;
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].spend, 5000);
+}
+
 /// 旧版（v1）单词缓存：启动要说明「版本不受支持」，文件原样保留，主页也
 /// 不能一直挂着「上次任务」——否则按 Enter 静默新建，用户无从得知原因。
 #[test]

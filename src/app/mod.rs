@@ -1058,7 +1058,13 @@ impl App {
     // ── 启动与存档 ───────────────────────────────────────────────────────
 
     pub fn bootstrap(paths: Paths, cli: Cli) -> Result<Self> {
-        let mut boot = bootstrap::load(&paths, cli.dict.as_deref())?;
+        // --dict 也可能换掉断点所属的词典，等读到断点后再走交互切换流程。
+        let deferred = cli.dict.as_deref().filter(|_| !cli.reset_practice);
+        let mut boot = if deferred.is_some() {
+            bootstrap::load_unselected(&paths)?
+        } else {
+            bootstrap::load(&paths, cli.dict.as_deref())?
+        };
         if let Some(mode) = cli.mode.as_deref() {
             boot.settings.word_practice_mode = cli::parse_mode(mode)?;
         }
@@ -1220,6 +1226,9 @@ impl App {
         } else {
             app.refresh_article_resume();
             app.refresh_practice_resume();
+            if let Some(id) = deferred {
+                app.switch_study_dict(id, false)?;
+            }
         }
 
         if let Err(err) = app.boot.ensure_study_dict() {
@@ -1371,6 +1380,60 @@ impl App {
         if let Err(err) = self.store.save_dict(&self.boot.base) {
             self.toast(NoticeLevel::Error, format!("保存词典失败: {err}"));
         }
+    }
+
+    /// 断点没有词典标识，必须把旧统计和新选择一起保存，才能丢弃断点。
+    fn switch_study_dict(&mut self, id: &str, save_selection: bool) -> Result<()> {
+        let previous = self.boot.base.study_dict_index();
+        let recorded = self.stats_recorded;
+        let pending = self.practice_unreadable.is_some()
+            || self.has_saved_practice()
+            || (!recorded && self.stat.start_date != 0);
+        let original = pending.then(|| self.boot.base.clone());
+        match self.boot.base.system_dict_index(id) {
+            Some(index) => self.boot.base.set_study_index(index),
+            None => self.boot.select_resource(id)?,
+        }
+        let Some(original) = original.filter(|_| previous != self.boot.base.study_dict_index())
+        else {
+            self.boot.normalize_study_progress();
+            self.refresh_practice_resume();
+            if save_selection {
+                self.save_dict_now();
+            }
+            return Ok(());
+        };
+        // 目标词表较短时只校正进度，不能提前删掉原词典的断点。
+        if let Some(dict) = self.boot.base.study_dict_mut().filter(|dict| !dict.system) {
+            dict.normalize_progress();
+        }
+        self.flush_practice_stats(previous);
+        // 结算时重读断点也可能发现文件被占用，不能把「读不到」当成「没有」。
+        let saved = if previous.is_none()
+            || self.boot.readonly_dict
+            || self.practice_unreadable.is_some()
+        {
+            Err(anyhow::anyhow!("无法保存原词典的练习进度，已保留断点"))
+        } else {
+            self.store.save_dict(&self.boot.base)
+        };
+        if let Err(err) = saved {
+            self.boot.base = original;
+            self.stats_recorded = recorded;
+            return Err(err);
+        }
+        if let Err(err) = self.store.remove_practice() {
+            // 删除失败时连同已写入的统计一起撤销，否则重启续练会重复记账。
+            self.boot.base = original;
+            self.stats_recorded = recorded;
+            self.store.save_dict(&self.boot.base)?;
+            return Err(err);
+        }
+        self.stat = PracticeState::default();
+        self.pending_practice_save = None;
+        self.saved_practice_resumable = false;
+        self.refresh_stats();
+        Ok(())
     }
 
     pub fn save_settings_now(&mut self) {
@@ -1698,7 +1761,7 @@ impl App {
         //
         // 判据是 `stats_recorded` 而不是「有没有会话」——中途退出练习后
         // `session` 已经是 `None`，但统计仍等着落盘。
-        self.flush_practice_stats();
+        self.flush_practice_stats(self.boot.base.study_dict_index());
 
         self.stat = PracticeState::default();
         session.initialize_task(task, &mut self.rng, &mut self.stat, timer::now_ms());
@@ -1746,15 +1809,28 @@ impl App {
     /// 统计有两条写入路径——会话正常结束（`settle`）与缓存被丢弃时的
     /// 兜底——必须保证同一轮只记一次，`stats_recorded` 负责这个约束。
     ///
-    /// 调用时机是「断点缓存被丢弃」：开新一轮练习、清空练习进度。
+    /// 调用时机是「断点缓存被丢弃」：开新一轮练习、清空练习进度、切换词典。
+    /// 切换成功后当前词典已经改变，需传入切换前的 book_list 下标。
     /// 这与上游 `words.vue` 的 `resetCacheData`（先 `flushStatToStore`
     /// 再清缓存）一致。
-    fn flush_practice_stats(&mut self) {
+    fn flush_practice_stats(&mut self, owner: Option<usize>) {
         if self.stats_recorded {
             return;
         }
+        // 重启后尚未续练，或者其间练过文章时，单词统计只在断点里。
+        if self.stat.start_date == 0
+            && self.has_saved_practice()
+            && let Some(stat) = self
+                .load_practice_cache()
+                .and_then(|cache| cache.stat_store_data)
+        {
+            self.stat = stat;
+        }
         let now = timer::now_ms();
-        crate::domain::timer::close_open_segment(&mut self.stat, now);
+        // 中途退出后计时已停止，不能把停留在主页和词库页的时间算进上一轮。
+        if self.session.is_some() {
+            crate::domain::timer::close_open_segment(&mut self.stat, now);
+        }
         let (segments, spend) = crate::domain::timer::normalize_practice_timer(
             &self.stat.segments,
             self.stat.spend,
@@ -1762,7 +1838,7 @@ impl App {
         );
         self.stat.segments = segments;
         self.stat.spend = spend;
-        if let Some(dict) = self.boot.base.study_dict_mut() {
+        if let Some(dict) = owner.and_then(|index| self.boot.base.word.book_list.get_mut(index)) {
             crate::domain::statistics::flush_stat_to_store(dict, &self.stat);
         }
         self.stats_recorded = true;
@@ -3460,25 +3536,14 @@ impl App {
         let Some(entry) = self.dict_entry_at(self.dict_cursor) else {
             return;
         };
-        let previous = self.boot.base.study_dict().map(|dict| dict.id.clone());
-        let replaced = match entry.kind {
-            DictEntryKind::System => {
-                self.boot.base.set_study_index(entry.index);
-                self.save_dict_now();
-                self.boot.base.study_dict().map(|dict| dict.id.clone()) != previous
-            }
-            DictEntryKind::Resource => {
-                if let Err(err) = self.boot.select_dict(&entry.id) {
-                    self.toast(NoticeLevel::Error, format!("打开词库失败: {err}"));
-                    return;
-                }
-                self.save_dict_now();
-                // select_dict 可能校正进度并删掉练习断点。
-                self.refresh_practice_resume();
-                // 资源词库每次都按 id 从词条文件重新读词表，id 不变也换了一份。
-                true
-            }
-        };
+        let previous = self.boot.base.study_dict_index();
+        if let Err(err) = self.switch_study_dict(&entry.id, true) {
+            self.toast(NoticeLevel::Error, format!("打开词库失败: {err}"));
+            return;
+        }
+        // 资源词库每次都按 id 从词条文件重新读词表，id 不变也换了一份。
+        let replaced =
+            entry.kind == DictEntryKind::Resource || previous != self.boot.base.study_dict_index();
         // 换了词表就复位排序方式（理由见 `App::reset_words_sort`）。
         if replaced {
             self.reset_words_sort();
@@ -3986,16 +4051,13 @@ impl App {
                 if let Ok(catalog) = crate::domain::catalog::Catalog::load(&paths) {
                     self.boot.catalog = catalog;
                 }
-                if let Err(err) = self.boot.select_dict(&id) {
+                if let Err(err) = self.switch_study_dict(&id, true) {
                     self.toast(NoticeLevel::Error, format!("切换词库失败: {err}"));
                     return;
                 }
-                self.save_dict_now();
                 // 这里也换掉了词表，但**不用**复位排序方式：复制词典写进新文件的
                 // 就是当前（可能排过序的）顺序，重新载入后页头与列表仍然一致；
                 // 新建空词典则没有顺序可言。
-                // select_dict 可能校正进度并删掉练习断点。
-                self.refresh_practice_resume();
                 self.refresh_task_preview();
                 self.toast(NoticeLevel::Success, format!("已新建「{name}」"));
             }
