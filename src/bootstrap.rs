@@ -31,6 +31,13 @@ pub struct Bootstrapped {
 impl Bootstrapped {
     /// 切换当前学习词典（加载词表并保留既有进度）。
     pub fn select_dict(&mut self, id: &str) -> Result<()> {
+        self.select_resource(id)?;
+        self.normalize_study_progress();
+        Ok(())
+    }
+
+    /// 仅载入词表。交互式切换要等旧断点结算成功后才能删除缓存。
+    pub(crate) fn select_resource(&mut self, id: &str) -> Result<()> {
         let resource = self
             .catalog
             .find(id)
@@ -57,7 +64,6 @@ impl Bootstrapped {
             dict.per_day_study_number = dict.words.len().max(1);
         }
         self.base.set_study_dict(dict);
-        self.normalize_study_progress();
         Ok(())
     }
 
@@ -71,7 +77,7 @@ impl Bootstrapped {
     ///
     /// 内置词典（收藏 / 错词 / 已掌握）不参与校正：它们的词条就存在存档里，
     /// `length` 由词条增删同步维护，上游也不做这一步。
-    fn normalize_study_progress(&mut self) {
+    pub(crate) fn normalize_study_progress(&mut self) {
         let repaired = match self.base.study_dict_mut() {
             Some(dict) if !dict.system => dict.normalize_progress(),
             _ => false,
@@ -112,6 +118,13 @@ impl Bootstrapped {
     /// 词库的规则回退到 cet4 / 第一本，用户上次特意选的收藏/错词会在重启后
     /// 悄悄消失。
     pub fn ensure_study_dict(&mut self) -> Result<()> {
+        self.ensure_study_words()?;
+        self.normalize_study_progress();
+        Ok(())
+    }
+
+    /// TUI 先加载词表以核对断点归属，待统计保存后再丢弃过期断点。
+    pub(crate) fn ensure_study_words(&mut self) -> Result<()> {
         if self
             .base
             .study_dict()
@@ -150,7 +163,7 @@ impl Bootstrapped {
                 .map(|resource| resource.id_string())
                 .ok_or_else(|| anyhow!("没有可用词库"))?
         };
-        self.select_dict(&fallback)
+        self.select_resource(&fallback)
     }
 
     pub fn study_dict(&self) -> Option<&Dict> {
@@ -158,7 +171,7 @@ impl Bootstrapped {
     }
 }
 
-pub fn load(paths: &Paths, dict_id: Option<&str>) -> Result<Bootstrapped> {
+pub(crate) fn load_unselected(paths: &Paths) -> Result<Bootstrapped> {
     let store = FileStore::new(&paths.home)?;
     let dict_loaded = store.load_dict();
     if let LoadStatus::Unreadable(reason) = &dict_loaded.status {
@@ -215,7 +228,7 @@ pub fn load(paths: &Paths, dict_id: Option<&str>) -> Result<Bootstrapped> {
         logging::warn(notice);
     }
 
-    let mut bootstrapped = Bootstrapped {
+    Ok(Bootstrapped {
         store,
         base: dict_loaded.value,
         settings: setting_loaded.value,
@@ -225,8 +238,11 @@ pub fn load(paths: &Paths, dict_id: Option<&str>) -> Result<Bootstrapped> {
         readonly_dict,
         readonly_settings,
         practice_discarded: false,
-    };
+    })
+}
 
+pub fn load(paths: &Paths, dict_id: Option<&str>) -> Result<Bootstrapped> {
+    let mut bootstrapped = load_unselected(paths)?;
     if let Some(id) = dict_id {
         // 内置词典（收藏 / 错词 / 已掌握）不在 Catalog 里，没有「按 id 加载词表」
         // 这一步——词条就在存档里，直接把 studyIndex 指过去即可。

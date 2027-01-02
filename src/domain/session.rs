@@ -964,6 +964,7 @@ pub fn cache_to_compact(cache: &PracticeCache) -> PracticeCacheCompact {
         practice_data: Some(practice_data),
         stat_store_data: Some(cache.stat_store_data.clone()),
         session_snapshot: Some(cache.session_snapshot.clone()),
+        ..Default::default()
     }
 }
 

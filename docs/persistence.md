@@ -81,7 +81,7 @@
 | `practice-article.json` | 1 | `PRACTICE_ARTICLE_CACHE_VERSION` | `PracticeSaveArticle` |
 | `flows.json` | 无 | — | `localStorage['PracticeFlowV2']` |
 
-除 `flows.json` 是裸结构外，其余 4 份都套信封。写入用 `serde_json::to_string` 的紧凑单行格式（`flows.json` 例外，用 `to_string_pretty`）；手写或格式化编辑不影响读取。读取时机：`dict.json` / `setting.json` / `flows.json` 在启动装载时各读一次；两份断点缓存在启动时也各读一次（`refresh_practice_resume` / `refresh_article_resume`，用于提示读不出来的缓存、决定主页是否显示「上次任务」与文章列表是否标「上次第 N 句」），之后按需再读（首页 `Enter` 尝试恢复、进文章页刷新标记）。
+除 `flows.json` 是裸结构外，其余 4 份都套信封。写入用 `serde_json::to_string` 的紧凑单行格式（`flows.json` 例外，用 `to_string_pretty`）；手写或格式化编辑不影响读取。读取时机：`dict.json` / `setting.json` / `flows.json` 在启动装载时各读一次；TUI 正常启动时先读两份断点缓存（`refresh_practice_resume` / `refresh_article_resume`，用于提示读不出来的缓存、决定主页是否显示「上次任务」与文章列表是否标「上次第 N 句」），之后按需再读（切换词典、首页 `Enter` 尝试恢复、进文章页刷新标记）。
 
 ### 2.2 原子写
 
@@ -111,7 +111,7 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 - `practice-word.json` / `practice-article.json` / `flows.json` 为 `Unreadable` 时**不隔离、不删除、当次不恢复**，本次运行内对这几份文件只读：保存 / 删除入口跳过并提示一次，退出时也不写默认值；`has_saved_practice` 与 `has_saved_article_practice` 都返回 false，不会谎称有可恢复的断点。
 - 读取容忍开头的 UTF-8 BOM：5 份存档（含 `flows.json` 的独立读路径）、`tw export-web` 的读入与两个导入入口（`tw import-dict` 的词条文件、`tw import-web` 的备份）、主题文件（`<home>/themes/*.json`）与文章资源（`assets/list/article.json`、`assets/dicts/en/article/*.json`）都会在 JSON 解析前剥离开头的一个 U+FEFF；**写回一律不带 BOM**。这两个导入入口还按 BOM 识别 UTF-16LE / UTF-16BE 并转码——PowerShell 5.1 的 `>` 写出的就是带 BOM 的 UTF-16LE；没有 BOM 的字节仍只接受 UTF-8，不做编码猜测。上游网页版的 `JSON.parse` 不接受 BOM，这里接受是有意的宽容（Windows 记事本等工具默认带 BOM），不是与上游不一致的缺陷。
 
-`bootstrap::load` 把 dict / setting 的损坏、版本过高等提示交给 `App::bootstrap` 转成 Warning Toast（`Unreadable` 是启动错误，不走 Toast）；两份断点缓存的提示都在启动时弹（单词缓存 `refresh_practice_resume`、文章缓存 `refresh_article_resume`，后者进文章页时还会再读一次；`--reset-practice` 只探测可读性、不读内容，损坏的缓存直接删，因此没有「已丢弃」提示），单词缓存若在恢复流程里才读出问题（同一次运行内文件被外部改坏）也会补弹一次；流程存档损坏有独立文案「流程存档已损坏，已隔离并恢复默认值」。读不出来的缓存 / 流程按文件各弹一次「本次运行不会写入」提示。Toast 只显示约 3.2 秒，长期排障看 `tw doctor`。
+`bootstrap::load_unselected` 把 dict / setting 的损坏、版本过高等提示交给 `App::bootstrap` 转成 Warning Toast（`Unreadable` 是启动错误，不走 Toast）；两份断点缓存的提示都在启动时弹（单词缓存 `refresh_practice_resume`、文章缓存 `refresh_article_resume`，后者进文章页时还会再读一次；`--reset-practice` 只探测可读性、不读内容，损坏的缓存直接删，因此没有「已丢弃」提示），单词缓存若在恢复流程里才读出问题（同一次运行内文件被外部改坏）也会补弹一次；流程存档损坏有独立文案「流程存档已损坏，已隔离并恢复默认值」。读不出来的缓存 / 流程按文件各弹一次「本次运行不会写入」提示。Toast 只显示约 3.2 秒，长期排障看 `tw doctor`。
 
 ### 2.4 损坏隔离
 
@@ -130,9 +130,9 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 | `practice-word.json` | 2 | 不支持 | 接受 | 不支持 |
 | `practice-article.json` | 1 | 不支持 | 接受 | 不支持 |
 
-只读的后果：`readonly_dict` 为真时 `App::save_dict_now` 直接返回，本次运行的词库进度、FSRS 卡片与统计都不落盘（原 `dict.json` 完好）；`readonly_settings` 同理拦住 `save_settings_now`，设置修改与 `--mode` / `--theme` 覆盖都不写回。两种只读都**不影响**断点缓存的保存与删除。降级运行同样受保护，升级前仍建议备份数据目录。
+词典存档只读（`readonly_dict`）时，本次运行的词库进度、FSRS 卡片与统计都不写回。需要先保存单词统计的操作（如切词库、在设置页清空进度）会提示并保留断点，正常结算也不会删除未能保存统计的断点。`--reset-practice` 仍可显式清空两份可读缓存。设置只读（`readonly_settings`）仅阻止设置修改与 `--mode` / `--theme` 覆盖写回。降级运行同样受保护，升级前仍建议备份数据目录。
 
-读不出来（IO 错误）与版本过高不是一回事：前者在 `bootstrap::load` 直接报错退出，不进入只读模式、也不隔离或写回默认值（见 2.3）。
+读不出来（IO 错误）与版本过高不是一回事：前者在 `bootstrap::load_unselected` 直接报错退出，不进入只读模式、也不隔离或写回默认值（见 2.3）。
 
 ### 2.6 落盘前的 `shake_common_dict`
 
@@ -167,6 +167,7 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 | `lastLearnIndex`/`perDayStudyNumber`/`complete` | 学习进度（词表扫描位置，包含跳过的忽略词）、每日词数（即每日目标）、是否已完成 |
 | `words`（词条数组，8.2）、`articles`（文章数组，TUI 原样透传、不读取） | 词条在官方资源词库保存时被清空（2.6） |
 | `statistics` | 结算记录数组：`startDate`（毫秒）、`spend`（毫秒）、`total`、`new`、`review`、`wrong`，可选 `title`、`segments`（`[起, 止]` 毫秒片段）、`sessionRole` |
+| `tuiPracticeGeneration` | 可选。每本词典独立的单词练习计数器，统计入账时递增，用于识别已结算的旧断点（第 5 节） |
 | `custom`/`system` | 是否自定义词典 / 是否系统虚拟词典；系统词典为收藏 `wordCollect`、错词 `wordWrong`、已掌握 `wordKnown` 与文章收藏 `articleCollect` |
 | `sourceId`、`cover` 与其它未知字段 | 资源副本原始 id（默认空串）、可选封面色（不渲染）；未知字段经 `#[serde(flatten)] extra` 原样保留 |
 
@@ -182,7 +183,9 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 
 ### 3.4 写入时机
 
-`dict.json` 只在 `App::save_dict_now` 里写（`readonly_dict` 时跳过）：结算 `finish_session` / `finish_article_practice`（统计与卡片已在 `settle` 里写好）；切词库、打开词条页、改每日词数、保存笔记、词条增删改（先重写词条文件并同步用户目录的 `length`）；排序**不**在此列——`o` 只改本次运行里的顺序，不写盘；确认退出与事件循环结束时的 `save_all`。首次运行即使没进练习，退出时也会生成 `dict.json`。练习中的收藏 / 错词 / 已掌握改动只改内存，靠上述时机落盘；FSRS 卡片与统计只在本轮结算时产生。
+单词练完后，`finish_session` 保存统计、FSRS 卡片与进度。提前结束一轮时，`flush_practice_stats` 把时长和计数补记到原词典，不做 FSRS 评级。两条路径都把统计和递增后的 `tuiPracticeGeneration` 一起写入 `dict.json`（只读时不写）。如果旧断点不可读，本次练习不改它的版本，解除占用后仍可续练。正常结算写盘失败时保留断点，下一次保存只重试写盘，避免重复累加。
+
+文章结算、切换词库、打开词条页、改每日词数、保存笔记、词条增删改和退出时的 `save_all` 也会保存词典。词条增删改先重写词条文件并同步用户目录的 `length`。排序（`o`）只改本次运行里的顺序，不写盘。首次运行即使没进练习，退出时也会生成 `dict.json`。练习中的收藏 / 错词 / 已掌握改动只改内存，靠上述时机落盘。
 
 ## 4. `setting.json`（`SettingState`，版本 23）
 
@@ -211,6 +214,8 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 
 | 字段 | 说明 |
 | --- | --- |
+| `tuiDictId` | 可选。所属词典的 `id` 或 `enName` |
+| `tuiPracticeGeneration` | 可选。保存断点时所属词典的同名字段，与信封的 `version` 无关 |
 | `taskWordsStr.new` / `.review` | 本轮任务词表（新词 / 复习词）的单词字符串 |
 | `practiceData.index` | 当前词下标；恢复时夹在 `0..words-1` |
 | `practiceData.excludeWords` / `allWrongWords` / `isTypingWrongWord` | 已排除词、本轮错词、是否处于错词重输状态 |
@@ -221,21 +226,24 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 | `sessionSnapshot.cursor` | 流程游标 `PracticeFlowCursor`：`nodeIndex`、`stepIndex`、`inWrongWordClear`、`loop`、`endActionIndex` |
 | `sessionSnapshot.nodeWorkingWordKeys` | 当前节点工作词表的单词字符串 |
 
-**写入与删除时机**（`App::save_practice_now` → `store.save_practice`）：开一轮练习立即保存；单词推进、键入错误、自测操作等进度变化排 500 ms 防抖保存；本次 tick 确实累计时长且跨过 30 秒整数倍时再排一次（`should_schedule_periodic_save`）；`Ctrl+C` 与退出程序立即保存；结算 `finish_session` 删除文件。写入失败弹 `保存练习进度失败: …`，不中断练习。
+**写入与删除时机**（`App::save_practice_now` → `store.save_practice`）：开一轮练习立即保存；单词推进、键入错误、自测操作等进度变化排 500 ms 防抖保存；本次 tick 确实累计时长且跨过 30 秒整数倍时再排一次（`should_schedule_periodic_save`）；`Ctrl+C` 与退出程序立即保存。写入失败弹 `保存练习进度失败: …`，不中断练习。
 
-**恢复条件**（`App::try_resume_saved_practice` → `restore_practice_from_cache`，首页 `Enter` 触发；启动时只读一次状态、不自动恢复）。任一步不满足就静默放弃、**不删文件**：
+正常结算先保存词典，成功后再删除单词断点。切换词典（含 TUI 启动参数 `--dict`）、校正越界进度、在设置页清空进度或开新一轮（含自由练习）前，也要先补记未结算的单词统计。统计已保存但断点未删掉或未被覆盖时，词典的计数器已递增，旧断点无法再次入账。
 
-1. 读到 `version == 2` 的缓存（否则走 2.3 的提示与忽略），且当前学习词典存在、已有词表；
-2. `cache_from_compact` 能按当前词典的 `words` 用单词字符串精确匹配还原任务词表（匹配不到的词被丢弃，任务词表全空则放弃），且 `practiceData`、`statStoreData`、`sessionSnapshot` 三者齐备；
-3. 流程游标合法（`Navigator::restore_snapshot`），且断点里的 flow 模式与本次要跑的模式一致。
+重选同一本词典且进度无需校正时保留可用断点。切换或校正时，若原断点读不出、统计无法保存或断点删除失败，程序会提示并保留原选择和断点。若已写入新选择和统计，还会尝试将原存档写回。切换词典只清单词断点，不动文章断点。
 
-恢复成功后进入练习页并 Toast「已继续上次练习」。因此换过词库后旧缓存通常无法恢复；版本不符的缓存不被移动，下次保存时被覆盖。
+**恢复条件**（`App::try_resume_saved_practice` → `restore_practice_from_cache`，首页 `Enter` 触发，启动时不自动恢复）
 
-版本不符的缓存不被移动、也不会被删除；损坏的缓存按既有规则隔离为 `*.corrupt-<时间戳>.json`（内容保留，但不在原路径）。两种情况启动时都弹一次 Warning，且主页**不**显示「上次任务」：`App::has_saved_practice` 的判据是「版本可读且含可恢复内容」，不是文件是否存在。否则主页会一直挂着「上次任务」、按 `Enter` 却静默新建，用户无从得知原因。
+1. 缓存信封 `version == 2`，当前学习词典存在且有词表。
+2. 缓存与词典的 `tuiPracticeGeneration` 相同（允许双方都缺省），且 `tuiDictId` 匹配当前词典。旧缓存缺少 `tuiDictId` 时，任务里的新词和复习词必须全部在当前词表中。
+3. `practiceData`、`statStoreData`、`sessionSnapshot` 齐备，`cache_from_compact` 按单词字符串精确匹配后能还原至少一个任务词。
+4. 流程游标合法（`Navigator::restore_snapshot`），且断点里的 flow 模式与本次要跑的模式一致。
+
+主页「上次任务」只显示归属和计数器匹配、任务词表非空且快照齐备的断点。恢复成功后进入练习页并提示「已继续上次练习」。版本不符的缓存告警后忽略，损坏的缓存告警并隔离为 `*.corrupt-<时间戳>.json`（见 2.3）。
 
 ## 6. `practice-article.json`（`ArticleCacheEnvelope`，版本 1）
 
-文章跟打的断点缓存，与单词练习缓存**分文件**：混在一起会让「清空练习进度」误删另一轮的进度。
+文章跟打与单词练习的断点缓存**分文件**。单独结算一种练习不会删除另一种的进度，显式清空练习进度才会同时清理两份缓存。
 
 | 字段 | 说明 |
 | --- | --- |
@@ -338,7 +346,7 @@ TUI 不读写浏览器 IndexedDB，互通靠 `tw import-web` / `tw export-web`�
 
 - **完整备份**：退出所有 tw 实例后复制整个 `<home>`（5 份存档 + `.tw.lock` + `themes/` + 导入的 `dicts/` 与 `list/word.json`；`.tw.lock` 只是 PID 记录，复制或删除都无害；`logs/` 是运行日志与崩溃报告，可留可删）。只拷 `dict.json` 会丢设置、断点与导入词库。
 - **恢复**：退出所有实例 → 用备份覆盖 `<home>` → 启动；先 `tw doctor` 核对路径与存档大小，再检查主题与设置。
-- **只重置练习**：`tw --reset-practice`（启动时删除两份断点缓存）或设置页「清空当前练习进度」（先把本轮统计落盘再做清理）。两者都只删 `practice-word.json` 与 `practice-article.json`，不动 `dict.json` 里的统计、FSRS 卡片与三本系统词典；读不出来的缓存不删（内容只是本次读不到），提示改为「练习进度未清空」。`--reset-practice` 只探测可读性、不读缓存内容，因此损坏的缓存被**直接删除**而不是先隔离成 `.corrupt-*` 副本（这条启动参数的用途是「复现问题时清干净」）；「清空当前练习进度」与「清除所有数据」同样按实际结果提示，没删掉时不会报「已清空 / 清除成功」。
+- **只重置练习**：`tw --reset-practice`（启动时删除两份断点缓存）或设置页「清空当前练习进度」（先把本轮统计落盘再做清理）。两者都只删 `practice-word.json` 与 `practice-article.json`，保留 `dict.json` 里已有的统计、FSRS 卡片与三本系统词典；读不出来的缓存不删（内容只是本次读不到），提示改为「练习进度未清空」。`--reset-practice` 只探测可读性、不读缓存内容，因此损坏的缓存被**直接删除**而不是先隔离成 `.corrupt-*` 副本（这条启动参数的用途是「复现问题时清干净」）；「清空当前练习进度」与「清除所有数据」同样按实际结果提示，没删掉时不会报「已清空 / 清除成功」。
 - **重置学习记录**：设置页「清除所有数据」确认后 `boot.base` / `boot.settings` 回到默认值、删除两份缓存并立即落盘，再按全新安装重新选一本学习词典；任一存档版本过高（本次只读）时拒绝执行并提示，避免假成功（`flows.json` 不在清除范围）。**彻底重置**则关闭程序后删除整个 `<home>`（内置词库在 `assets/`，不会丢），下次启动重建目录。
 - **清理与退回**：隔离文件 `*.corrupt-<时间戳>.json` 与导入产生的 `*.bak-<时间戳>.json` 都不自动清理，确认无用后手工删除；需要退回导入前的状态时退出所有实例，用 `.bak` 覆盖同名存档即可。版本降级不会破坏原文件（过高只读、缓存版本不符忽略并覆盖），但新版本保存后格式会升级，降级前先备份。
 

@@ -533,8 +533,16 @@ impl App {
             ConfirmAction::ResetPractice => {
                 // 清缓存前先把本轮统计落盘——否则「清空练习进度」会连
                 // 已经学过的时长一起抹掉。
-                self.flush_practice_stats();
-                self.save_dict_now();
+                if let Err(err) = self.flush_practice_stats(None) {
+                    self.toast(
+                        crate::domain::flow::navigator::NoticeLevel::Error,
+                        format!("无法保存练习统计：{err}"),
+                    );
+                    return;
+                }
+                if self.practice_stats == super::PracticeStats::Unrecorded {
+                    self.save_dict_now();
+                }
                 // 读不出来的缓存不会被删：提示要说清「没清」而不是「已清空」。
                 if self.clear_practice_cache() {
                     self.toast(
@@ -983,15 +991,8 @@ impl App {
             return;
         };
         let name = entry.name.clone();
-        let previous = self.boot.base.study_dict().map(|dict| dict.id.clone());
-        let switched = match entry.kind {
-            crate::app::DictEntryKind::System => {
-                self.boot.base.set_study_index(entry.index);
-                Ok(())
-            }
-            crate::app::DictEntryKind::Resource => self.boot.select_dict(&entry.id),
-        };
-        match switched {
+        let previous = self.boot.base.study_dict_index();
+        match self.switch_study_dict(super::DictSelection::Interactive(&entry.id)) {
             Ok(()) => {
                 self.dict_cursor = position;
                 // 切词典可能就地换掉当前词典的词表（同一个 id 从词条文件
@@ -1000,15 +1001,9 @@ impl App {
                 // 词表被换掉了（资源词库重新载入，或切到了另一本词典）：
                 // 上一次的排序方式对不上眼前的顺序，复位成「原序」。
                 if entry.kind == crate::app::DictEntryKind::Resource
-                    || self.boot.base.study_dict().map(|dict| dict.id.clone()) != previous
+                    || self.boot.base.study_dict_index() != previous
                 {
                     self.reset_words_sort();
-                }
-                self.save_dict_now();
-                // 切换资源词库会经 `normalize_study_progress` 校正进度，
-                // 必要时删掉练习断点；不让「上次任务」的缓存结论过期。
-                if entry.kind == crate::app::DictEntryKind::Resource {
-                    self.refresh_practice_resume();
                 }
                 self.refresh_task_preview();
                 self.set_screen(Screen::Home);
