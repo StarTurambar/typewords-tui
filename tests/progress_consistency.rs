@@ -521,3 +521,81 @@ fn scattered_mastered_words_do_not_repeat_or_finish_early() {
     assert!(dict.complete, "全部可学新词学完应置完成");
     assert_eq!(dict.last_learn_index, 12, "完成时进度停在真实词数");
 }
+
+/// 练习中把刚学的词标为「已掌握」后结算，进度仍按本轮任务实际扫描到的
+/// 终点推进，不能跳过只有下一轮才会出现的新词（PR #71 审查）。
+#[test]
+fn marking_a_current_word_mastered_mid_round_does_not_skip_new_words() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    for word in ["word03", "word07", "word11"] {
+        app.boot.base.simple_words.push(word.to_string());
+    }
+    app.boot.settings.ignore_simple_word = true;
+    app.boot.settings.word_practice_mode = WordPracticeMode::System;
+    app.boot
+        .base
+        .study_dict_mut()
+        .expect("应选中测试词库")
+        .per_day_study_number = 3;
+    app.start_practice();
+    assert_eq!(
+        app.session
+            .as_ref()
+            .expect("应开始练习")
+            .current_word()
+            .word,
+        "word00"
+    );
+    // 练习中把当前词标为已掌握：忽略集合在本轮任务生成之后变了。
+    {
+        let session = app.session.as_mut().expect("应开始练习");
+        session.toggle_word_simple_for_current(&mut app.boot.base);
+    }
+    assert!(drive_to_settlement(&mut app, 2000), "第 1 轮应能结算");
+    assert_eq!(
+        app.boot
+            .base
+            .study_dict()
+            .expect("当前词典")
+            .last_learn_index,
+        3,
+        "结算应按本轮任务的扫描终点 3 推进，而不是按新忽略集合数到 5"
+    );
+
+    let mut seen: Vec<String> = ["word00", "word01", "word02"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    loop {
+        if app.boot.base.study_dict().expect("当前词典").complete {
+            break;
+        }
+        app.continue_after_summary();
+        let new_words: Vec<String> = app
+            .session
+            .as_ref()
+            .expect("继续后应有下一轮")
+            .task_words
+            .new
+            .iter()
+            .map(|word| word.word.clone())
+            .collect();
+        for word in &new_words {
+            assert!(!seen.contains(word), "新词 {word} 重复出现：{seen:?}");
+            seen.push(word.clone());
+        }
+        assert!(drive_to_settlement(&mut app, 2000), "后续轮次应能结算");
+    }
+    assert_eq!(
+        seen,
+        vec![
+            "word00", "word01", "word02", "word04", "word05", "word06", "word08", "word09",
+            "word10"
+        ],
+        "word04 不能因为中途把 word00 标为已掌握而被跳过"
+    );
+    let dict = app.boot.base.study_dict().expect("当前词典");
+    assert!(dict.complete, "全部可学新词学完应置完成");
+    assert_eq!(dict.last_learn_index, 12, "完成时进度停在真实词数");
+}
