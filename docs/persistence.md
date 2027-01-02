@@ -164,7 +164,7 @@ Windows 的 rename 是 `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`：目标带只读
 | `enName` | 上游路由名，读取时也接受 `en_name` 别名；`id` 与 `enName` 都可作 `--dict` 取值 |
 | `name`/`description`/`url`/`category`/`tags`/`language`/`translateLanguage` | 展示与资源定位元数据；`url` 是 `dicts/<language>/word/` 下的文件名 |
 | `length` | 词数缓存；有词表时一律等于 `words.len()`（`Dict::effective_length`）。装载时 `Dict::normalize_progress` 把 `length` 校准成实际词数，并把越过末尾的 `lastLearnIndex` 夹回、置 `complete = true` |
-| `lastLearnIndex`/`perDayStudyNumber`/`complete` | 学习进度、每日词数（即每日目标）、是否已完成 |
+| `lastLearnIndex`/`perDayStudyNumber`/`complete` | 学习进度（词表扫描位置，包含跳过的忽略词）、每日词数（即每日目标）、是否已完成 |
 | `words`（词条数组，8.2）、`articles`（文章数组，TUI 原样透传、不读取） | 词条在官方资源词库保存时被清空（2.6） |
 | `statistics` | 结算记录数组：`startDate`（毫秒）、`spend`（毫秒）、`total`、`new`、`review`、`wrong`，可选 `title`、`segments`（`[起, 止]` 毫秒片段）、`sessionRole` |
 | `tuiPracticeGeneration` | 可选。每本词典独立的单词练习计数器，统计入账时递增，用于识别已结算的旧断点（第 5 节） |

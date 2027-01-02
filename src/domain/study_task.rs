@@ -152,7 +152,6 @@ fn get_current_study_word_with(
     let review_ratio = effective_review_ratio(settings);
 
     let mut new_words: Vec<Word> = Vec::new();
-    let mut end = start;
     if !is_end {
         for item in words.iter().skip(start) {
             if new_words.len() >= per_day {
@@ -161,7 +160,6 @@ fn get_current_study_word_with(
             if !ignore_set.contains(&item.lower()) {
                 new_words.push(item.clone());
             }
-            end += 1;
         }
     }
 
@@ -200,7 +198,6 @@ fn get_current_study_word_with(
         shuffle(rng, &mut review_words);
     }
 
-    let _ = end;
     TaskWords {
         new: new_words,
         review: review_words,
