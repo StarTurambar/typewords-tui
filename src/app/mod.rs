@@ -1319,12 +1319,17 @@ impl App {
         let mut session = PracticeSession::with_flow(mode, flow);
         shuffle(&mut self.rng, &mut all_words);
         session.all_words = all_words;
-        if !session.apply_cache(&cache, &mut self.rng, &mut self.stat, timer::now_ms()) {
+        let now = timer::now_ms();
+        if !session.apply_cache(&cache, &mut self.rng, &mut self.stat, now) {
             return false;
         }
         self.session = Some(session);
         self.set_screen(Screen::Practice);
         self.typing.reset();
+        // 恢复断点不会重置计时基准，必须对齐到恢复时刻：否则首帧 tick
+        // 会把离开练习到现在的空档算进本轮用时。
+        self.last_activity = now;
+        self.last_timer_tick = now;
         // 恢复的是上一轮的统计快照，本轮尚未落盘——与新开一轮同理。
         self.stats_recorded = false;
         // 上游打开练习页时单词 watch 立即触发 NewWord 朗读；续练同理。
@@ -1814,7 +1819,10 @@ impl App {
         if self.stat.timer_pause_reason.as_deref() != Some("auto_idle") {
             return;
         }
-        timer::resume(&mut self.stat, timer::now_ms());
+        let now = timer::now_ms();
+        timer::resume(&mut self.stat, now);
+        // 恢复后的第一次 tick 从此刻起算，暂停的一整段不能补进来。
+        self.last_timer_tick = now;
         self.toast(
             NoticeLevel::Success,
             crate::domain::i18n::tr("timer_resume"),
@@ -4363,10 +4371,15 @@ impl App {
 
     /// 暂停 / 恢复跟打计时（与练习页的「暂停计时」共用键位）。
     ///
-    /// 跟打没有 `timer` 的分段状态，只有一个累计毫秒数：暂停时
-    /// `on_tick` 不再累加，同时把 tick 基准推到当前时刻，恢复后的第一次
-    /// tick 不会把暂停的整段时长算进 `spend`。
+    /// 跟打没有 `timer` 的分段状态，只有一个累计毫秒数：暂停前先结清
+    /// 上次 tick 到此刻的时长，恢复时把基准推到当前时刻，暂停期间不累计。
     fn toggle_article_pause(&mut self) {
+        if self.article_practice.is_none() {
+            return;
+        }
+        let now = timer::now_ms();
+        // 当前若在计时会先结清最后一小段；当前若已暂停则只推进基准。
+        self.settle_article_timer(now);
         let Some(practice) = self.article_practice.as_mut() else {
             return;
         };
@@ -4380,7 +4393,6 @@ impl App {
                 crate::domain::i18n::tr("timer_resume"),
             );
         }
-        self.last_timer_tick = timer::now_ms();
     }
 
     /// 收藏 / 取消收藏当前词，返回给用户看的反馈文案。
@@ -4593,20 +4605,33 @@ impl App {
 
     /// 打开键入练习中的整屏帮助；返回时由 `help_back` 回到对应练习页。
     fn open_typing_help(&mut self) {
+        let now = timer::now_ms();
+        // 离开键入页前先结清最后一段计时；帮助页期间不累计，返回时 help_back
+        // 会把基准对齐到返回时刻，避免把看帮助的时间算进练习用时。
+        if self.screen == Screen::Practice {
+            self.settle_practice_timer(now);
+        } else if self.screen == Screen::ArticlePractice {
+            self.settle_article_timer(now);
+        }
         self.reset_help_state();
         self.set_screen(Screen::Help);
     }
 
     /// 暂停 / 恢复练习计时（练习页 `Ctrl+,` 与底部「暂停」按钮共用）。
     fn toggle_practice_pause(&mut self) {
+        let now = timer::now_ms();
         if self.stat.timer_paused {
-            timer::resume(&mut self.stat, timer::now_ms());
+            timer::resume(&mut self.stat, now);
+            // 恢复后的第一次 tick 从此刻起算，暂停的一整段不能补进来。
+            self.last_timer_tick = now;
             self.toast(
                 NoticeLevel::Success,
                 crate::domain::i18n::tr("timer_resume"),
             );
         } else {
-            timer::pause(&mut self.stat, "manual", timer::now_ms());
+            // 暂停前把上次 tick 到此刻的活动时长结清，再定格片段。
+            self.settle_practice_timer(now);
+            timer::pause(&mut self.stat, "manual", now);
             self.toast(NoticeLevel::Info, crate::domain::i18n::tr("timer_paused"));
         }
     }
@@ -4873,6 +4898,49 @@ impl App {
 
     // ── 定时器 ───────────────────────────────────────────────────────────
 
+    /// 结算单词练习从上次 tick 到 `now` 的用时，并维护 30 秒周期保存。
+    ///
+    /// `last_timer_tick` 只前进不后退：时钟回拨或乱序时间戳不会重复累计。
+    /// 空闲自动暂停的截断逻辑在 [`timer::tick`] 里。
+    fn settle_practice_timer(&mut self, now: i64) {
+        let spend_before = self.stat.spend;
+        timer::tick(
+            &mut self.stat,
+            self.last_activity,
+            self.last_timer_tick,
+            now,
+        );
+        self.last_timer_tick = self.last_timer_tick.max(now);
+        // 只在本次结算真的累计了时长且跨过 30 秒整数倍时调度，
+        // 避免暂停在边界附近时每个 tick 重复请求防抖保存。
+        if should_schedule_periodic_save(spend_before, self.stat.spend) {
+            self.schedule_practice_save();
+        }
+    }
+
+    /// 结算文章跟打从上次 tick 到 `now` 的用时；暂停期间只推进基准，不累计。
+    fn settle_article_timer(&mut self, now: i64) {
+        let elapsed = now.saturating_sub(self.last_timer_tick).max(0);
+        self.last_timer_tick = self.last_timer_tick.max(now);
+        if elapsed == 0 {
+            return;
+        }
+        let crossed = {
+            let Some(practice) = self.article_practice.as_mut() else {
+                return;
+            };
+            if practice.paused {
+                return;
+            }
+            let spend_before = practice.spend;
+            practice.spend += elapsed;
+            should_schedule_periodic_save(spend_before, practice.spend)
+        };
+        if crossed {
+            self.schedule_article_save();
+        }
+    }
+
     pub fn on_tick(&mut self, now: i64) {
         if self.toasts.iter().all(|toast| toast.until <= now) {
             self.toasts.clear();
@@ -4881,48 +4949,18 @@ impl App {
         // 文章跟打页也要计时：早期实现的计时分支只在 `Screen::Practice` 下
         // 运行，文章页的 `spend` 从未被写入，用时与统计恒为 0。
         if self.screen == Screen::ArticlePractice && self.article_practice.is_some() {
-            // 暂停期间不累计时长，但要把 tick 基准推到当前时刻：恢复后的
-            // 第一次 tick 不能把暂停的整段时长一次算进来。
-            let paused = self
-                .article_practice
-                .as_ref()
-                .is_some_and(|practice| practice.paused);
-            if now - self.last_timer_tick >= 1000 {
-                self.last_timer_tick = now;
-                if !paused {
-                    let mut crossed_periodic_mark = false;
-                    if let Some(practice) = self.article_practice.as_mut() {
-                        practice.spend += 1000;
-                        // 每 30 秒整点兜底保存一次，防止进程被直接杀掉时丢掉整段进度。
-                        crossed_periodic_mark = practice.spend % 30_000 == 0;
-                    }
-                    if crossed_periodic_mark {
-                        self.schedule_article_save();
-                    }
-                }
-            }
+            self.settle_article_timer(now);
         }
 
         // 单词测试页同理：它没有练习会话，用时单独记。
-        if self.screen == Screen::WordTest
-            && self.word_test.is_some()
-            && now - self.last_timer_tick >= 1000
-        {
-            self.last_timer_tick = now;
-            self.word_test_spend += 1000;
+        if self.screen == Screen::WordTest && self.word_test.is_some() {
+            let elapsed = now.saturating_sub(self.last_timer_tick).max(0);
+            self.last_timer_tick = self.last_timer_tick.max(now);
+            self.word_test_spend += elapsed;
         }
 
         if self.screen == Screen::Practice && self.session.is_some() {
-            if now - self.last_timer_tick >= 1000 {
-                self.last_timer_tick = now;
-                let spend_before = self.stat.spend;
-                timer::tick(&mut self.stat, self.last_activity, now);
-                // 只在本次 tick 真的累计了时长且恰好跨过 30 秒整数倍时调度，
-                // 避免暂停在整数倍处时每个 tick 重复请求防抖保存。
-                if should_schedule_periodic_save(spend_before, self.stat.spend) {
-                    self.schedule_practice_save();
-                }
-            }
+            self.settle_practice_timer(now);
             if let Some((target, practice_type, is_word_masked, show_word_result)) =
                 self.typing_context_parts()
             {
@@ -5080,9 +5118,12 @@ pub fn aggregate_stats(base: &BaseState) -> Vec<(String, i64, usize, usize, usiz
         .collect()
 }
 
-/// 练习计时是否在本次 tick 跨过了 30 秒整数倍（用于周期保存）。
+/// 练习计时是否在本次结算中跨过了 30 秒整数倍（用于周期保存）。
+///
+/// 按实际 elapsed 累加后 spend 几乎不会恰好落在 30_000 的倍数上，
+/// 因此比较的是上次与本次所在的 30 秒区间，而不是 `spend % 30_000 == 0`。
 fn should_schedule_periodic_save(previous_spend: i64, spend: i64) -> bool {
-    spend != previous_spend && spend > 0 && spend % 30_000 == 0
+    spend > previous_spend && spend > 0 && spend / 30_000 > previous_spend.max(0) / 30_000
 }
 
 #[cfg(test)]
@@ -5090,11 +5131,16 @@ mod tests {
     use super::{AdvFsrsRow, should_schedule_periodic_save, weight_label, weight_text};
 
     #[test]
-    fn periodic_save_triggers_only_when_spend_advances() {
+    fn periodic_save_triggers_only_when_spend_crosses_a_30s_boundary() {
         assert!(should_schedule_periodic_save(29_000, 30_000));
         assert!(should_schedule_periodic_save(59_000, 60_000));
+        // 非整秒步进会一次跨过边界：29.95s → 30.05s 同样应触发。
+        assert!(should_schedule_periodic_save(29_950, 30_050));
+        assert!(should_schedule_periodic_save(89_999, 90_001));
+        assert!(should_schedule_periodic_save(0, 30_000));
         // 暂停/空闲时 spend 不变，不应反复调度。
         assert!(!should_schedule_periodic_save(30_000, 30_000));
+        assert!(!should_schedule_periodic_save(30_050, 30_150));
         // 非整数倍不触发。
         assert!(!should_schedule_periodic_save(30_000, 31_000));
         assert!(!should_schedule_periodic_save(0, 0));
