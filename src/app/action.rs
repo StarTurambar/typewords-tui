@@ -533,8 +533,16 @@ impl App {
             ConfirmAction::ResetPractice => {
                 // 清缓存前先把本轮统计落盘——否则「清空练习进度」会连
                 // 已经学过的时长一起抹掉。
-                self.flush_practice_stats(self.boot.base.study_dict_index());
-                self.save_dict_now();
+                if let Err(err) = self.flush_practice_stats(None) {
+                    self.toast(
+                        crate::domain::flow::navigator::NoticeLevel::Error,
+                        format!("无法保存练习统计：{err}"),
+                    );
+                    return;
+                }
+                if self.practice_stats == super::PracticeStats::Unrecorded {
+                    self.save_dict_now();
+                }
                 // 读不出来的缓存不会被删：提示要说清「没清」而不是「已清空」。
                 if self.clear_practice_cache() {
                     self.toast(
@@ -984,7 +992,7 @@ impl App {
         };
         let name = entry.name.clone();
         let previous = self.boot.base.study_dict_index();
-        match self.switch_study_dict(&entry.id, true) {
+        match self.switch_study_dict(super::DictSelection::Interactive(&entry.id)) {
             Ok(()) => {
                 self.dict_cursor = position;
                 // 切词典可能就地换掉当前词典的词表（同一个 id 从词条文件

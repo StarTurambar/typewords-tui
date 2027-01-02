@@ -126,14 +126,13 @@ src/ 按目录分组（只记职责，不记文件数）：
 | tw import-web FILE | 解析网页版 BackupData v5，按版本与结构校验后拆成 dict / setting / practice-article 等文件，覆盖前留 .bak，失败回滚；取锁 | 否 |
 | tw export-web [--out FILE] | 把当前数据目录导出成网页版可导入的 BackupData v5；只读，不取锁 | 否 |
 
-5. App::bootstrap 的顺序：
-   - bootstrap::load 创建 FileStore、读 dict.json / setting.json、加载 Catalog 与 ThemeRegistry；损坏、版本过高、主题告警收进 notices。--dict 先匹配三本系统词典 id，否则按 id / enName 选择资源词库。
-   - 应用 --mode（cli::parse_mode）与 --theme 覆盖；构造 Rng（--seed 或随机种子）。
-   - notices 转 Warning Toast；主题回退时追加提示。
-   - 正常启动读入两份断点缓存（主页「上次任务」、文章列表「上次第 N 句」与只读保护都靠它）；--reset-practice 只探测可读性（不读内容，免得把损坏的缓存先隔离成副本）再删除两份缓存，读不出来的不删、提示「练习进度未清空」。
-   - ensure_study_dict：系统词典保持不动；资源词库缺词表时按 id 重载，找不到则回退 cet4 或第一本；装载后按实际词数校正 length 与进度，丢弃不匹配的旧断点。
-   - refresh_stats 与 refresh_task_preview 计算主页缓存。
-   - 词库加载失败记 fatal；app::run 在进入终端前 bail!，不留下半初始化界面。
+5. App::bootstrap 启动 TUI。
+   - 正常启动用 `bootstrap::load_unselected` 装载 FileStore、dict.json / setting.json、Catalog 与 ThemeRegistry，暂不应用 `--dict`。未指定 `--dict` 或已有单词断点时，先用 `ensure_study_words` 补齐原词表，暂不校正进度。
+   - 应用 `--mode` 与 `--theme` 覆盖，构造 Rng（`--seed` 或随机种子），加载流程，将 notices 和主题回退提示转成 Warning Toast。
+   - `refresh_article_resume` 与 `refresh_practice_resume` 读取两份断点，按原词典核对单词断点。随后 `switch_study_dict` 才应用 `--dict` 并校正非系统词典的进度。先匹配内置词典 id，再按 id / enName 查资源词库。
+   - 目标不存在或词表加载失败时，在进入终端前报错退出。切换或校正时若无法处理旧断点，则提示并沿用原词典和断点。
+   - `--reset-practice` 单独走 `bootstrap::load`，直接选词库，只探测两份缓存的可读性再删除，不解析或补记统计。读不出来的缓存保留并提示「练习进度未清空」。`tw task` 等非 TUI 入口不走上述延迟切换流程。
+   - 最后按当前词典定位词库页光标，调用 refresh_stats 与 refresh_task_preview 计算主页缓存，选中主页主按钮。
 6. App::run：先在 crate::crash 的钩子外面包一层 `install_panic_hook`（panic 时先关鼠标捕获、`ratatui::restore()`，再转交 crash 钩子写报告与等回车），记录「进入 TUI」，`ratatui::init()` 进入备用屏幕并开启鼠标捕获，进入事件循环；退出后关闭捕获、恢复终端，并记「TUI 已退出，终端已恢复」或「TUI 异常退出」。
 7. 事件循环退出后 save_all()：保存词典、设置与未结算的练习 / 文章缓存；关闭鼠标捕获并恢复终端。
 
@@ -328,16 +327,16 @@ FSRS（fsrs.rs + scheduler.rs）：
 
 - PracticeSession 持有 Navigator、PracticeData、TaskWords、整本词典乱序词表（仅自测题用）、DisplayPolicy、mode / complete / last_word_key。
 - 初始化 / 恢复 / 推进 / 结算 / 组重建都通过会话方法；应用层不直接改游标。
-- 结算（settle）是 FSRS 卡、statistics、词典进度的唯一写入点；练习过程中只有错词本、收藏、已掌握会立即变化。
-- 断点缓存 cache_to_compact / cache_from_compact 只保留可恢复所需的最小状态；恢复失败静默丢弃，不删除文件，等待下一次覆盖。
+- 结算（settle）更新本轮 FSRS 卡、statistics 和词典进度。提前结束一轮时，只补记统计，不做 FSRS 评级。
+- 断点缓存 cache_to_compact / cache_from_compact 保留会话快照。应用层先核对词典归属和练习计数器，再尝试恢复词表和流程，详见[存档格式](persistence.md)第 5 节。
 
 计时与统计（timer.rs + statistics.rs）：
 
 - timer 以 1 秒节拍累加片段；180 秒无操作自动暂停；跨天时按本地自然日拆分片段。
 - flush_stat_to_store 在结算时把 PracticeState 写入 dict.statistics；跨天会话按 start / middle / end 角色拆分，计数只归开始日，时长按天累加。
 - daily_totals 遍历全部词典的 statistics，按本地日期聚合；计数只取 single / start / 缺失角色的记录，避免跨天重复。
-- 中途退出时统计留在缓存。开新一轮、在界面清空进度或切换词典时，flush_practice_stats 将统计写入原练习词典，stats_recorded 保证同一轮只记一次。
-- 存在单词断点时，切换词典（含启动参数 `--dict`）会先保存统计和新选择，再删除单词断点。若删除失败，程序会保留原选择并尝试将原统计写回存档。
+- 中途退出时统计留在单词断点里。切换词典、校正越界进度、在设置页清空进度或开新一轮（含自由练习）前，flush_practice_stats 将未结算的统计写入原练习词典。切换时先保存统计和新选择，再删除单词断点。若删除失败，恢复原选择并尝试写回原存档。
+- `PracticeStats` 区分未记账、已结算待写盘和已保存。写盘失败后只重试保存。正常结算和提前补记把递增后的 `tuiPracticeGeneration` 与统计一起保存，重启后即使旧断点仍在，也不会重复记账。读不出来的断点不参与本轮练习，保留原版本。
 
 文章（article.rs）：
 
@@ -383,7 +382,7 @@ FSRS（fsrs.rs + scheduler.rs）：
 - App 状态分组：启动装载（boot、store）、页面（screen、各光标）、焦点（focus、last_content_focus、viewport）、会话（session、typing、stat、identify_select）、随机源（rng、seed）、提示与弹层（toasts、quit、edit、confirm、summary）、显示开关（show_toolbar / show_panel / show_meta）、动作按钮（typing_button）、统计缓存（task_preview、today_*）、派生缓存（words_cache、words_rev）、生命周期（fatal、last_activity、last_timer_tick、pending_practice_save）。
 - 词条页过滤结果的缓存（`app/words_cache.rs`）：`App::filtered_word_indices` 一帧会被渲染、焦点高亮与底栏提示问 6 次，每次都是 O(词数) 全量扫描，而事件循环每 100 ms 必重绘——CET-4（2607 词）带搜索词时整帧 debug 约 10.9 ms / release 约 1.05 ms，绝大部分就是它。结果按「词典 id + 词数 + 搜索词 + 词表版本 `words_rev`」缓存，一帧最多算一次、空闲帧一次不算。`words_rev` 由 `App::touch_words` 推进：**任何改写当前词典 `words`（内容 / 顺序 / 词数）的路径都必须调用它**，否则「词数不变、内容变了」的改动（排序、改词条）会停在旧结果上；搜索词与切词典由缓存键自己兜底。缓存是纯派生数据，不进存档、不参与任何语义判定。
 - 设置页由 SETTING_ROWS 单一数据源驱动：33 行（31 配置 + 2 动作），7 个分区；SettingKind 决定提交行为（Mode 打开模式选择弹层、Theme 循环、Bool 切换、Number 打开输入弹层、Action 打开确认、Shortcuts 打开快捷键编辑页、AdvancedFsrs 打开高级 FSRS 页、AudioSource 切换）。高级 FSRS 页的行由 `AdvFsrsRow` 枚举，权重区间统一取 `domain::fsrs::weight_bounds`，修改经 `App::activate_adv_fsrs` / `apply_weight_text` 落盘。
-- 保存时机：会话开始 / 推进 / 错误 / 自测 -> 500 ms 防抖保存练习缓存；30 秒整点 -> 防抖保存；Ctrl+C -> 立即保存缓存 + 词典；结算 -> 保存词典并删除练习缓存；设置修改 -> 立即保存设置（每日词数是词典字段）；退出 / 事件循环结束 -> save_all；窗口缩放不保存。保存失败转 Error Toast，不 panic。
+- 单词会话开始时立即保存断点。推进、错误、自测和每累计 30 秒时按 500 ms 防抖保存。Ctrl+C 立即保存缓存与词典，单词结算时保存词典成功后再删除对应断点。设置修改立即保存（每日词数是词典字段），退出和事件循环结束时调用 save_all，窗口缩放不保存。保存失败转 Error Toast，不 panic。
 - 清除所有数据：readonly 时拒绝；清缓存、恢复 BaseState / SettingState 默认、重新选学习词典、保存并刷新统计与任务；不可撤销。高级 FSRS 页的「恢复默认」只覆盖 `fsrsParameters`（含 `learning_steps` / `relearning_steps`），不动其它设置与学习记录。
 - 细节：SETTING_ROWS 与 action.rs 是权威；按键语义见 usage.md / shortcuts.md。
 

@@ -318,6 +318,9 @@ pub struct Dict {
     pub words: Vec<Word>,
     pub articles: Vec<serde_json::Value>,
     pub statistics: Vec<Statistics>,
+    /// 单词结算时随统计一起写入。比它旧的断点即使没删掉也不能再用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tui_practice_generation: Option<u64>,
     pub custom: bool,
     pub system: bool,
     pub source_id: String,
@@ -365,6 +368,11 @@ pub fn percent_of(done: usize, total: usize) -> u32 {
 }
 
 impl Dict {
+    pub fn advance_practice_generation(&mut self) {
+        self.tui_practice_generation =
+            Some(self.tui_practice_generation.unwrap_or(0).wrapping_add(1));
+    }
+
     pub fn system(id: &str, name: &str, description: &str) -> Self {
         Self {
             id: id.to_string(),
@@ -406,6 +414,11 @@ impl Dict {
         }
     }
 
+    pub(crate) fn needs_progress_repair(&self) -> bool {
+        let n = self.words.len();
+        n > 0 && (self.last_learn_index > n || (self.last_learn_index == n && !self.complete))
+    }
+
     /// 按词表实际词数校准 `length` 与学习进度；返回是否校正过进度。
     ///
     /// 词库目录里的 `length` 只是登记值，装载词表后以 `words` 为准重新校准
@@ -422,13 +435,12 @@ impl Dict {
         }
         let length = self.words.len();
         self.length = length;
-        if self.last_learn_index < length {
+        if !self.needs_progress_repair() {
             return false;
         }
-        let repaired = self.last_learn_index != length || !self.complete;
         self.last_learn_index = length;
         self.complete = true;
-        repaired
+        true
     }
 
     /// 学习进度：百分比和「已学 N / M 词」都从这一份快照取。
@@ -1052,6 +1064,10 @@ pub struct PracticeCache {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PracticeCacheCompact {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tui_dict_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tui_practice_generation: Option<u64>,
     pub task_words_str: TaskWordsStr,
     pub practice_data: Option<PracticeDataCompact>,
     pub stat_store_data: Option<PracticeState>,
@@ -1059,6 +1075,22 @@ pub struct PracticeCacheCompact {
 }
 
 impl PracticeCacheCompact {
+    /// 旧版没有归属信息，只在任务词都能在当前词典找到时接受。
+    pub fn belongs_to(&self, dict: &Dict) -> bool {
+        if self.tui_practice_generation != dict.tui_practice_generation {
+            return false;
+        }
+        if let Some(id) = &self.tui_dict_id {
+            return dict.matches_id(id);
+        }
+        let words: std::collections::HashSet<_> = dict.words.iter().map(|w| &w.word).collect();
+        self.task_words_str
+            .new
+            .iter()
+            .chain(&self.task_words_str.review)
+            .all(|word| words.contains(word))
+    }
+
     /// 结构上是否具备可恢复的内容（不检查当前词典能否匹配到这些词）。
     ///
     /// `PracticeCacheCompact` 整体带 `#[serde(default)]`，因此 `{"val":{}}`

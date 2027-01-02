@@ -118,6 +118,13 @@ impl Bootstrapped {
     /// 词库的规则回退到 cet4 / 第一本，用户上次特意选的收藏/错词会在重启后
     /// 悄悄消失。
     pub fn ensure_study_dict(&mut self) -> Result<()> {
+        self.ensure_study_words()?;
+        self.normalize_study_progress();
+        Ok(())
+    }
+
+    /// TUI 先加载词表以核对断点归属，待统计保存后再丢弃过期断点。
+    pub(crate) fn ensure_study_words(&mut self) -> Result<()> {
         if self
             .base
             .study_dict()
@@ -156,7 +163,7 @@ impl Bootstrapped {
                 .map(|resource| resource.id_string())
                 .ok_or_else(|| anyhow!("没有可用词库"))?
         };
-        self.select_dict(&fallback)
+        self.select_resource(&fallback)
     }
 
     pub fn study_dict(&self) -> Option<&Dict> {

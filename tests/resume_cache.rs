@@ -271,6 +271,31 @@ fn switching_dicts_on_startup_does_not_resume_the_old_round_in_a_new_dict() {
 }
 
 #[test]
+fn a_readonly_dictionary_does_not_make_a_pending_startup_switch_fatal() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    interrupt_word_practice(&mut app);
+    // 第一轮入账后第二轮带有非零版本，高版本只读词典无法提供该版本。
+    app.start_free_practice();
+    press_ctrl_c(&mut app);
+    let checkpoint = app.store.file_path("practice-word.json");
+    let original = std::fs::read(&checkpoint).unwrap();
+    let path = app.store.file_path("dict.json");
+    let newer = r#"{"version":99,"val":{}}"#;
+    std::fs::write(&path, newer).unwrap();
+    drop(app);
+
+    let mut cli = fixture.cli();
+    cli.dict = Some("wordCollect".into());
+    let app = app::build_for_test(fixture.paths(), cli).unwrap();
+    assert!(app.fatal.is_none());
+    assert!(app.boot.readonly_dict);
+    assert!(app.boot.study_dict().unwrap().matches_id("toy"));
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), newer);
+}
+
+#[test]
 fn switching_dicts_retries_after_a_failed_save_without_double_counting() {
     let fixture = common::Fixture::new();
     let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
@@ -296,7 +321,7 @@ fn switching_dicts_retries_after_a_failed_save_without_double_counting() {
 
 #[cfg(windows)]
 #[test]
-fn switching_dicts_rolls_back_if_the_checkpoint_cannot_be_read_or_removed() {
+fn switching_dicts_rolls_back_if_the_checkpoint_or_dict_is_locked() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let fixture = common::Fixture::new();
@@ -304,16 +329,30 @@ fn switching_dicts_rolls_back_if_the_checkpoint_cannot_be_read_or_removed() {
     let previous = app.boot.base.study_dict_index();
     interrupt_word_practice(&mut app);
     drop(app);
-    // 模拟同步软件在启动后占用断点，分别禁止删除和读取。
-    for mode in [1, 4] {
+    // 模拟同步软件禁止删除断点、读取断点或替换词典。
+    for (file, mode) in [
+        ("practice-word.json", 1),
+        ("practice-word.json", 4),
+        ("dict.json", 1),
+    ] {
         let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
         let lock = std::fs::File::options()
             .read(true)
             .share_mode(mode)
-            .open(app.store.file_path("practice-word.json"))
+            .open(app.store.file_path(file))
             .unwrap();
         app.activate_dict(0);
         assert_eq!(app.boot.base.study_dict_index(), previous);
+        drop(app);
+        // 同一把锁也不能让 --dict 启动直接退出。
+        let mut cli = fixture.cli();
+        cli.dict = Some("wordCollect".into());
+        let app = app::build_for_test(fixture.paths(), cli).unwrap();
+        assert!(app.fatal.is_none());
+        assert_eq!(app.boot.base.study_dict_index(), previous);
+        assert!(app.toasts.iter().any(|toast| {
+            toast.level == typewords_tui::domain::flow::navigator::NoticeLevel::Warning
+        }));
         drop(lock);
         assert!(app.store.load_practice().value.is_some());
     }
@@ -324,26 +363,251 @@ fn switching_dicts_rolls_back_if_the_checkpoint_cannot_be_read_or_removed() {
     assert_eq!(app.stat.spend, 5000);
 }
 
+fn reset_practice(app: &mut app::App) {
+    app.confirm = Some(app::ConfirmState::new(
+        "",
+        app::ConfirmAction::ResetPractice,
+    ));
+    app.apply_action(app::Action::ConfirmAccept);
+}
+
+fn finish_word_round(app: &mut app::App) {
+    for _ in 0..500 {
+        if app.summary.is_some() || app.session.is_none() {
+            break;
+        }
+        press(app, KeyCode::Tab);
+    }
+    assert!(app.summary.is_some(), "跳过整轮后应弹出结算");
+}
+
+#[test]
+fn a_round_without_access_to_the_checkpoint_does_not_invalidate_it() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    interrupt_word_practice(&mut app);
+    let path = app.store.file_path("practice-word.json");
+    let checkpoint = std::fs::read(&path).unwrap();
+    drop(app);
+    // 目录同名模拟读取失败，解锁后恢复先前的文件。
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let mut cli = fixture.cli();
+    cli.dict = Some("wordCollect".into());
+    let mut app = app::build_for_test(fixture.paths(), cli).unwrap();
+    assert_eq!(
+        app.boot.study_dict().unwrap().words.len(),
+        fixture.words().len()
+    );
+    press(&mut app, KeyCode::Enter);
+    finish_word_round(&mut app);
+    drop(app);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(path, checkpoint).unwrap();
+    let app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    assert!(app.has_saved_practice());
+}
+
+#[test]
+fn failed_settlement_keeps_the_checkpoint_until_a_save_succeeds() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    interrupt_word_practice(&mut app);
+    press(&mut app, KeyCode::Enter);
+    let path = app.store.file_path("dict.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    finish_word_round(&mut app);
+    let stats = app.boot.study_dict().unwrap().statistics.clone();
+    assert!(!stats.is_empty());
+    let progress = app.boot.study_dict().unwrap().last_learn_index;
+    app.relearn_after_summary();
+    assert_eq!(app.boot.study_dict().unwrap().last_learn_index, progress);
+    app.leave_practice();
+    reset_practice(&mut app);
+    assert!(app.store.practice_exists());
+    app.start_free_practice();
+    assert_eq!(app.screen, app::Screen::Home);
+    std::fs::remove_dir(&path).unwrap();
+    reset_practice(&mut app);
+    assert_eq!(
+        app.store.load_dict().value.study_dict().unwrap().statistics,
+        stats
+    );
+    assert!(!app.store.practice_exists());
+}
+
+#[test]
+fn legacy_checkpoints_require_the_original_task_words() {
+    let fixture = common::Fixture::new();
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    interrupt_word_practice(&mut app);
+    let mut cache = app.store.load_practice().value.unwrap();
+    cache.tui_dict_id = None;
+    app.store.save_practice(Some(&cache)).unwrap();
+    drop(app);
+    let app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    assert!(app.has_saved_practice());
+    cache.task_words_str.review.push("missing-word".into());
+    app.store.save_practice(Some(&cache)).unwrap();
+    drop(app);
+    let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+    assert!(!app.has_saved_practice());
+    reset_practice(&mut app);
+    assert!(
+        app.store
+            .load_dict()
+            .value
+            .study_dict()
+            .unwrap()
+            .statistics
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_checkpoint_left_after_settlement_is_not_counted_again_after_restart() {
+    for reset in [false, true] {
+        let fixture = common::Fixture::new();
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        let owner = app.boot.base.study_dict_index().unwrap();
+        interrupt_word_practice(&mut app);
+        press(&mut app, KeyCode::Enter);
+        let path = app.store.file_path("practice-word.json");
+        // Windows 让断点可读但不可删；其他平台还原结算前的断点，模拟两次写盘之间中断。
+        #[cfg(windows)]
+        let lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::File::options()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let checkpoint = std::fs::read(&path).unwrap();
+        finish_word_round(&mut app);
+        assert!(!app.has_saved_practice());
+        let saved = app.store.load_dict().value;
+        let settled = &saved.word.book_list[owner].statistics;
+        assert!(!settled.is_empty());
+        drop(app);
+        #[cfg(windows)]
+        drop(lock);
+        #[cfg(not(windows))]
+        std::fs::write(&path, checkpoint).unwrap();
+        assert!(path.is_file());
+
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        assert!(!app.has_saved_practice());
+        if reset {
+            reset_practice(&mut app);
+        } else {
+            app.activate_dict(0);
+            assert_ne!(app.boot.base.study_dict_index(), Some(owner));
+        }
+        let after = app.store.load_dict().value;
+        assert_eq!(&after.word.book_list[owner].statistics, settled);
+    }
+}
+
 #[test]
 fn resetting_or_starting_fresh_after_restart_records_the_saved_round() {
-    for reset in [true, false] {
+    use typewords_tui::domain::types::WordPracticeMode;
+
+    for mode in [
+        None,
+        Some(WordPracticeMode::Free),
+        Some(WordPracticeMode::Review),
+    ] {
         let fixture = common::Fixture::new();
         let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
         interrupt_word_practice(&mut app);
         drop(app);
         let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
-        if reset {
-            app.confirm = Some(app::ConfirmState::new(
-                "",
-                app::ConfirmAction::ResetPractice,
-            ));
-            app.apply_action(app::Action::ConfirmAccept);
+        if let Some(mode) = mode {
+            app.start_practice_with_mode(mode);
+            assert_eq!(app.screen, app::Screen::Practice);
+            assert_eq!(app.stat.spend, 0);
         } else {
-            app.start_free_practice();
+            reset_practice(&mut app);
         }
         let stats = &app.boot.base.study_dict().unwrap().statistics;
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].spend, 5000);
+        assert_eq!(
+            &app.store.load_dict().value.study_dict().unwrap().statistics,
+            stats
+        );
+    }
+}
+
+#[test]
+fn repairing_the_current_dict_records_the_round_before_discarding_the_checkpoint() {
+    for (restart, id) in [(false, None), (true, None), (true, Some("toy"))] {
+        let fixture = common::Fixture::new();
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        interrupt_word_practice(&mut app);
+        app.boot.base.study_dict_mut().unwrap().last_learn_index = if restart { 100 } else { 2 };
+        app.save_dict_now();
+        if restart {
+            drop(app);
+            let mut cli = fixture.cli();
+            cli.dict = id.map(String::from);
+            app = app::build_for_test(fixture.paths(), cli).unwrap();
+        } else {
+            // 已经读过旧格式的断点，重选前才发现词表缩短。归属应以原词表为准。
+            let mut cache = app.store.load_practice().value.unwrap();
+            cache.tui_dict_id = None;
+            app.store.save_practice(Some(&cache)).unwrap();
+            drop(app);
+            app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+            assert!(app.has_saved_practice());
+            let shortened = serde_json::to_vec(&fixture.words()[..1]).unwrap();
+            std::fs::write(fixture.assets().join("dicts/en/word/toy.json"), shortened).unwrap();
+            app.activate_dict(app.dict_entry_of_study().unwrap());
+        }
+        assert_eq!(
+            app.boot.study_dict().unwrap().last_learn_index,
+            fixture.words().len()
+        );
+        assert!(!app.has_saved_practice());
+        assert!(!app.store.practice_exists());
+        let saved = app.store.load_dict().value;
+        let stats = &saved.study_dict().unwrap().statistics;
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].spend, 5000);
+    }
+}
+
+#[test]
+fn a_stale_checkpoint_cannot_charge_another_dict_even_with_the_same_words() {
+    for fallback in [false, true] {
+        let fixture = common::Fixture::new();
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        interrupt_word_practice(&mut app);
+        if fallback {
+            // 原词库下架，启动时回退到内容相同但 id 不同的 cet4。
+            std::fs::write(
+                fixture.assets().join("list/word.json"),
+                r#"[{"id":2,"enName":"cet4","url":"toy.json","type":"word"}]"#,
+            )
+            .unwrap();
+        } else {
+            // 手工更改存档的 studyIndex，绕过正常切换流程。
+            app.boot.base.collect_word_mut().unwrap().words = fixture.words();
+            app.boot.base.set_study_index(0);
+            app.save_dict_now();
+        }
+        drop(app);
+        let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
+        let target = if fallback { "cet4" } else { "wordCollect" };
+        assert!(app.boot.study_dict().unwrap().matches_id(target));
+        assert!(!app.has_saved_practice());
+        reset_practice(&mut app);
+        let saved = app.store.load_dict().value;
+        assert!(saved.study_dict().unwrap().matches_id(target));
+        assert!(saved.study_dict().unwrap().statistics.is_empty());
     }
 }
 
@@ -392,6 +656,14 @@ fn failed_switch_and_reselecting_the_same_dict_preserve_the_round() {
         .position(|d| d.id == "missing")
         .unwrap();
     interrupt_word_practice(&mut app);
+    for id in ["missing", "unknown-id"] {
+        let mut cli = fixture.cli();
+        cli.dict = Some(id.into());
+        assert!(
+            app::build_for_test(fixture.paths(), cli).is_err(),
+            "无效目标 {id} 应报错"
+        );
+    }
     for index in [missing, original] {
         app.activate_dict(index);
         assert_eq!(app.dict_entry_of_study(), Some(original));
@@ -828,13 +1100,7 @@ fn finishing_a_word_round_keeps_the_article_breakpoint() {
     let mut app = app::build_for_test(paths.clone(), fixture.cli()).unwrap();
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.screen, app::Screen::Practice);
-    for _ in 0..500 {
-        if app.summary.is_some() || app.session.is_none() {
-            break;
-        }
-        press(&mut app, KeyCode::Tab);
-    }
-    assert!(app.summary.is_some(), "跳过整轮后应弹出结算");
+    finish_word_round(&mut app);
     assert!(
         !paths.home.join("practice-word.json").is_file(),
         "结算后单词断点应删除"
