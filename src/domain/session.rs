@@ -76,6 +76,9 @@ pub struct PracticeSession {
     pub mode: WordPracticeMode,
     pub complete: bool,
     pub last_word_key: String,
+    /// 本轮结算前的学习进度起点，供「重学本组」把进度恢复到本轮开始处。
+    /// 忽略词会稀释按新词数倒推，只有记下真实起点才不会在重学后跳过新词。
+    pub round_start_index: Option<usize>,
     /// 上一次推进是否要求重置当前单词的键入状态（对应 Web 的 `EventKey.resetWord`）。
     ///
     /// 进入组内巩固 / 错词巩固时若组头仍是同一个单词，单词键不变，界面不会自行重置，
@@ -106,6 +109,7 @@ impl PracticeSession {
             mode,
             complete: false,
             last_word_key: String::new(),
+            round_start_index: None,
             reset_word: false,
         }
     }
@@ -301,6 +305,7 @@ impl PracticeSession {
         self.nav.reset();
         self.complete = false;
         self.reset_word = false;
+        self.round_start_index = None;
         let mut task_words = task;
         let start = resolve_flow_start(&self.nav.flow, &task_words, &[], &mut |words| {
             shuffle_words(rng, words)
@@ -678,41 +683,101 @@ impl PracticeSession {
 
     /// 推进当前词典的学习进度（对应 Web 的 updateCompletedDictProgress）。
     ///
+    /// `last_learn_index` 是词表里的扫描位置：任务生成从它开始向后扫描、跳过
+    /// 忽略词取新词。因此推进也必须按扫描终点走。只按新词数累加会让落点
+    /// 落后于扫描终点，下一轮把刚学过的词再次当新词（issue #61）。
+    ///
+    /// 正常结算走 `settle`：它按本轮任务实际取到的新词还原扫描终点，不依赖
+    /// 当前忽略集合（见 [`Self::round_scan_end`]）。这个按数量推进的版本只用于
+    /// 复核 / 兜底（`create_next_task` 复核完成度、任务词与当前词表对不上时）。
+    ///
     /// 词数取词表实际词数（`Dict::effective_length`），不认词库目录里的登记值
     /// `dict.length`：删过词 / 换过更短的词库文件后，登记值会大于真实词数，
     /// 按它判完成会让 `complete` 永远不置位，进度也永远追不上登记值。
     /// 进度本身也夹在 `[0, 实际词数]` 内，旧存档里已越过末尾的值会被夹回。
     ///
+    /// 学完判定只看「当前位置之后还有没有可学的新词」：剩余词要么没有、
+    /// 要么全在忽略集合里才置 `complete`。不再从 0 统计全表忽略词——
+    /// 已经学过的前缀里的忽略词会把 `last_learn_index + ignore_count` 凑够
+    /// 总词数，让还有可学新词的词库提前置完成（issue #61）。
+    ///
     /// 忽略集合必须与任务生成同源（`BaseState::ignore_words_set`：全小写，
     /// 且受「忽略简单词」开关影响），比较时也统一走 `Word::lower`。两边口径
     /// 不一致时，词库尾部只剩 `Christ` 这类首字母大写的忽略词会被任务生成
-    /// 当作「没有新词可学」，这里却数不到忽略项，`last_learn_index + ignore_count`
-    /// 永远够不到词数，`complete` 就永不置位。
+    /// 当作「没有新词可学」，这里却仍判有可学新词，`complete` 就永不置位。
     pub fn advance_dict_progress(
         base: &mut BaseState,
         settings: &SettingState,
         new_word_number: usize,
-        check_all: bool,
     ) {
         let ignore_set = base.ignore_words_set(settings.ignore_simple_word);
+        let Some(dict) = base.study_dict() else {
+            return;
+        };
+        let length = dict.effective_length();
+        let mut index = dict.last_learn_index.min(length);
+        let mut to_consume = new_word_number;
+        for word in dict.words.iter().skip(index) {
+            if to_consume == 0 {
+                break;
+            }
+            if !ignore_set.contains(&word.lower()) {
+                to_consume -= 1;
+            }
+            index += 1;
+        }
+        Self::set_progress_end(base, &ignore_set, index);
+    }
+
+    /// 把进度落到给定扫描终点，并按当前忽略集合复核是否已经学完。
+    fn set_progress_end(base: &mut BaseState, ignore_set: &HashSet<String>, end: usize) {
         if let Some(dict) = base.study_dict_mut() {
             let length = dict.effective_length();
-            dict.last_learn_index = dict
-                .last_learn_index
-                .saturating_add(new_word_number)
-                .min(length);
-            let start = if check_all { 0 } else { dict.last_learn_index };
-            let ignore_count = dict
+            let index = end.min(length);
+            dict.last_learn_index = index;
+            let has_learnable_new = dict
                 .words
                 .iter()
-                .skip(start)
-                .filter(|word| ignore_set.contains(&word.lower()))
-                .count();
-            if dict.last_learn_index + ignore_count >= length {
+                .skip(index)
+                .any(|word| !ignore_set.contains(&word.lower()));
+            if !has_learnable_new {
                 dict.complete = true;
                 dict.last_learn_index = length;
             }
         }
+    }
+
+    /// 本轮任务实际取到的新词在词表里的扫描终点。
+    ///
+    /// 任务生成时的忽略集合决定取到哪些词；生成之后忽略集合可能变化
+    /// （练习中把当前词标为已掌握、自测选「已掌握」、中途退出后改设置再续练）。
+    /// 结算若按当前忽略集合重数，会多跨一个词、跳过本轮没出现过的新词。这里
+    /// 以本轮 `task_words.new` 为准：从进度起点按词表顺序找到第
+    /// `new_word_number` 个新词的位置；任务词对不上当前词表时返回 `None`，
+    /// 由调用方退回按数量推进。
+    fn round_scan_end(
+        base: &BaseState,
+        start: usize,
+        new_words: &[Word],
+        new_word_number: usize,
+    ) -> Option<usize> {
+        let dict = base.study_dict()?;
+        let counted = new_word_number.min(new_words.len());
+        let mut cursor = start.min(dict.words.len());
+        if counted == 0 {
+            return Some(cursor);
+        }
+        let mut next = 0usize;
+        for word in dict.words.iter().skip(cursor) {
+            if next == counted {
+                break;
+            }
+            if word.word == new_words[next].word {
+                next += 1;
+            }
+            cursor += 1;
+        }
+        (next == counted).then_some(cursor)
     }
 
     pub fn settle(
@@ -724,7 +789,20 @@ impl PracticeSession {
     ) {
         stat.wrong = self.data.all_wrong_words.len();
         if self.mode != WordPracticeMode::Shuffle {
-            Self::advance_dict_progress(base, settings, stat.new_word_number, false);
+            let round_start_index = base
+                .study_dict()
+                .map(|dict| dict.last_learn_index.min(dict.effective_length()));
+            if let Some(start) = round_start_index {
+                let ignore_set = base.ignore_words_set(settings.ignore_simple_word);
+                // 按本轮任务实际取到的新词还原扫描终点，不按当前忽略集合重数：
+                // 练习中标记已掌握 / 续练前改设置会让两者口径不同（PR #71 审查）。
+                match Self::round_scan_end(base, start, &self.task_words.new, stat.new_word_number)
+                {
+                    Some(end) => Self::set_progress_end(base, &ignore_set, end),
+                    None => Self::advance_dict_progress(base, settings, stat.new_word_number),
+                }
+            }
+            self.round_start_index = round_start_index;
         }
         close_open_segment(stat, now);
         let (segments, spend) = timer::normalize_practice_timer(&stat.segments, stat.spend, now);
@@ -770,7 +848,24 @@ impl PracticeSession {
                 .retain(|word| !ignore_set.contains(&word.lower()));
         } else {
             if let Some(dict) = base.study_dict_mut() {
-                dict.last_learn_index = dict.last_learn_index.saturating_sub(stat.new_word_number);
+                // 回到本轮开始处，而不是按新词数倒推：忽略词夹在中间时
+                // `last_learn_index - new_word_number` 会落在本轮中间，重学结算
+                // 再从那里推进就会跳过没出现过的词。
+                let start = self
+                    .round_start_index
+                    .unwrap_or_else(|| dict.last_learn_index.saturating_sub(stat.new_word_number))
+                    .min(dict.effective_length());
+                dict.last_learn_index = start;
+                // 只有恢复起点之后还有可学新词时才清除完成标记：已学完词库的
+                // 复习轮（`new_word_number == 0`）重学不能把 `complete` 清掉。
+                let has_learnable_new = dict
+                    .words
+                    .iter()
+                    .skip(start)
+                    .any(|word| !ignore_set.contains(&word.lower()));
+                if has_learnable_new {
+                    dict.complete = false;
+                }
             }
             task_words
                 .new
@@ -792,13 +887,13 @@ impl PracticeSession {
         if self.mode == WordPracticeMode::Shuffle {
             return crate::domain::study_task::create_shuffle_task(base, settings, None, rng);
         }
-        // 进度在 `settle`（上一轮结算）里已经推进过，这里只能复核完成度，
+        // 进度在 `settle`（上一轮结算）里已经推进过，这里只复核完成度，
         // 不能再加一次 `stat.new_word_number`：`stat` 要到下一轮
         // `initialize_task` 才重置，二次推进会让进度一次跳两组——被跳过的
         // 词永远不出现，主页百分比却已经越过它们（旧实现实测第 1 组学完
         // 直接出第 3 组，词表一半没教过）。
         if !was_complete {
-            Self::advance_dict_progress(base, settings, 0, true);
+            Self::advance_dict_progress(base, settings, 0);
         }
         crate::domain::study_task::create_study_task(base, settings, rng).task_words
     }
@@ -1013,7 +1108,7 @@ mod tests {
     #[test]
     fn advance_dict_progress_completes_by_the_actual_word_count() {
         let mut base = base_with(8, 5, 0);
-        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 5, false);
+        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 5);
         let dict = base.study_dict().expect("当前词典");
         assert!(dict.complete, "实际 5 个词全部学完应标记完成");
         assert_eq!(dict.last_learn_index, 5, "进度应停在真实词数");
@@ -1023,7 +1118,7 @@ mod tests {
     #[test]
     fn advance_dict_progress_never_exceeds_the_actual_word_count() {
         let mut base = base_with(8, 5, 3);
-        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 10, false);
+        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 10);
         let dict = base.study_dict().expect("当前词典");
         assert_eq!(dict.last_learn_index, 5, "进度不应超过真实词数");
         assert!(dict.complete);
@@ -1033,7 +1128,7 @@ mod tests {
     #[test]
     fn advance_dict_progress_repairs_progress_beyond_the_actual_word_count() {
         let mut base = base_with(8, 5, 8);
-        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 0, true);
+        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 0);
         let dict = base.study_dict().expect("当前词典");
         assert_eq!(dict.last_learn_index, 5, "越过末尾的进度应夹回真实词数");
         assert!(dict.complete);
@@ -1054,7 +1149,7 @@ mod tests {
         });
         // 默认存档里已经有三本内置词典，当前词典是刚追加的那本。
         base.word.study_index = (base.word.book_list.len() - 1) as i32;
-        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 12, false);
+        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 12);
         let dict = base.study_dict().expect("应选中词典");
         assert!(dict.complete, "词表里的词全学完了应标记完成");
         assert_eq!(dict.last_learn_index, 12, "进度夹在有效词数内");
@@ -1072,7 +1167,7 @@ mod tests {
             .expect("应存在「已掌握」词典")
             .words
             .push(Word::new("Word11"));
-        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 0, false);
+        PracticeSession::advance_dict_progress(&mut base, &SettingState::default(), 0);
         let dict = base.study_dict().expect("当前词典");
         assert!(dict.complete, "尾部大写已掌握词应计入忽略项并判完成");
         assert_eq!(dict.last_learn_index, 12, "完成时进度应停在真实词数");
@@ -1088,8 +1183,225 @@ mod tests {
             ignore_simple_word: true,
             ..SettingState::default()
         };
-        PracticeSession::advance_dict_progress(&mut base, &settings, 0, false);
+        PracticeSession::advance_dict_progress(&mut base, &settings, 0);
         let dict = base.study_dict().expect("当前词典");
         assert!(dict.complete, "开启忽略简单词后尾部大写简单词应计入忽略项");
+    }
+
+    /// 忽略词夹在中间时，进度要按扫描终点推进：每 4 个词忽略 1 个，
+    /// 从 0 取 10 个新词后应落在 13（跨过 3/7/11），第 2 轮落在 26，
+    /// 而不是只加新词数停在 10 / 20。
+    #[test]
+    fn advance_dict_progress_lands_on_the_scan_end_across_ignored_words() {
+        let mut base = base_with(0, 100, 0);
+        for index in (3..100).step_by(4) {
+            base.simple_words.push(format!("word{index:02}"));
+        }
+        let settings = SettingState {
+            ignore_simple_word: true,
+            ..SettingState::default()
+        };
+        PracticeSession::advance_dict_progress(&mut base, &settings, 10);
+        let dict = base.study_dict().expect("当前词典");
+        assert_eq!(
+            dict.last_learn_index, 13,
+            "10 个新词跨过 3 个忽略词应落在扫描终点 13"
+        );
+        assert!(!dict.complete, "后面还有大量可学新词，不能判完成");
+
+        PracticeSession::advance_dict_progress(&mut base, &settings, 10);
+        let dict = base.study_dict().expect("当前词典");
+        assert_eq!(dict.last_learn_index, 26, "第二轮继续按扫描终点推进");
+        assert!(!dict.complete, "还剩可学新词时不能置完成");
+    }
+
+    /// 位置后面还有可学新词时，复核完成度不能拿全表忽略词数把词库提前
+    /// 判完成（issue #61 的 `check_all` 路径）。
+    #[test]
+    fn rechecking_completion_never_counts_ignored_words_before_the_cursor() {
+        let mut base = base_with(0, 100, 80);
+        for index in (3..100).step_by(4) {
+            base.simple_words.push(format!("word{index:02}"));
+        }
+        let settings = SettingState {
+            ignore_simple_word: true,
+            ..SettingState::default()
+        };
+        PracticeSession::advance_dict_progress(&mut base, &settings, 0);
+        let dict = base.study_dict().expect("当前词典");
+        assert!(!dict.complete, "80 之后还有可学新词，不能置完成");
+        assert_eq!(dict.last_learn_index, 80, "复核不应推进进度");
+
+        // 只有当前位置之后全是忽略词才判完成：99 处只剩被忽略的 word99。
+        base.study_dict_mut().expect("当前词典").last_learn_index = 99;
+        PracticeSession::advance_dict_progress(&mut base, &settings, 0);
+        let dict = base.study_dict().expect("当前词典");
+        assert!(dict.complete, "当前位置之后只剩忽略词应判完成");
+        assert_eq!(dict.last_learn_index, 100);
+    }
+
+    /// 12 词里 3/7/11 被忽略、每次取 3 个新词：三轮各自跨过忽略词，
+    /// 只有第三轮结束后（剩余位置全是忽略词）才置完成。
+    #[test]
+    fn progress_completes_only_after_the_last_learnable_word() {
+        let mut base = base_with(0, 12, 0);
+        for index in [3usize, 7, 11] {
+            base.simple_words.push(format!("word{index:02}"));
+        }
+        let settings = SettingState {
+            ignore_simple_word: true,
+            ..SettingState::default()
+        };
+        PracticeSession::advance_dict_progress(&mut base, &settings, 3);
+        assert_eq!(base.study_dict().unwrap().last_learn_index, 3);
+        assert!(!base.study_dict().unwrap().complete);
+
+        PracticeSession::advance_dict_progress(&mut base, &settings, 3);
+        assert_eq!(base.study_dict().unwrap().last_learn_index, 7);
+        assert!(!base.study_dict().unwrap().complete);
+
+        PracticeSession::advance_dict_progress(&mut base, &settings, 3);
+        let dict = base.study_dict().expect("当前词典");
+        assert!(dict.complete, "最后一个可学词学完才应置完成");
+        assert_eq!(dict.last_learn_index, 12, "完成时进度停在真实词数");
+    }
+
+    /// 「重学本组」要回到本轮开始处：忽略词使 `last_learn_index - new_word_number`
+    /// 落在本轮中间，重学结算后再推进就会跳过没出现过的词。
+    #[test]
+    fn relearning_restores_the_round_start_index() {
+        let mut base = base_with(0, 100, 0);
+        for index in (3..100).step_by(4) {
+            base.simple_words.push(format!("word{index:02}"));
+        }
+        base.study_dict_mut()
+            .expect("当前词典")
+            .per_day_study_number = 10;
+        let settings = SettingState {
+            ignore_simple_word: true,
+            ..SettingState::default()
+        };
+        let mut session = PracticeSession::with_flow(
+            WordPracticeMode::System,
+            flow_for_mode(WordPracticeMode::System),
+        );
+        let mut rng = seeded(42);
+        let result = crate::domain::study_task::create_study_task(&base, &settings, &mut rng);
+        session.task_words = result.task_words;
+        let new_word_number = session.task_words.new.len();
+        let mut stat = PracticeState {
+            new_word_number,
+            ..PracticeState::default()
+        };
+        session.settle(&mut base, &settings, &mut stat, 0);
+        assert_eq!(base.study_dict().expect("当前词典").last_learn_index, 13);
+
+        let task = session.create_repeat_task(&mut base, &settings, &stat);
+        assert!(!task.new.is_empty(), "重学应返回本轮的新词");
+        let dict = base.study_dict().expect("当前词典");
+        assert_eq!(dict.last_learn_index, 0, "重学应回到本轮开始前的进度");
+        assert!(!dict.complete, "回到未学完的进度后不应保持完成标记");
+    }
+
+    /// 最后一组结算把词库置完成后，点「重学」恢复到组首（之后仍有可学新词）
+    /// 必须把 complete 清掉，否则重学期间仍显示已学完。
+    #[test]
+    fn relearning_the_last_group_clears_complete_when_new_words_remain() {
+        let mut base = base_with(0, 12, 7);
+        for index in [3usize, 7, 11] {
+            base.simple_words.push(format!("word{index:02}"));
+        }
+        let settings = SettingState {
+            ignore_simple_word: true,
+            ..SettingState::default()
+        };
+        let mut session = PracticeSession::with_flow(
+            WordPracticeMode::System,
+            flow_for_mode(WordPracticeMode::System),
+        );
+        session.task_words.new = vec![
+            Word::new("word08"),
+            Word::new("word09"),
+            Word::new("word10"),
+        ];
+        let mut stat = PracticeState {
+            new_word_number: 3,
+            ..PracticeState::default()
+        };
+        session.settle(&mut base, &settings, &mut stat, 0);
+        assert!(base.study_dict().expect("当前词典").complete);
+        assert_eq!(base.study_dict().expect("当前词典").last_learn_index, 12);
+
+        let task = session.create_repeat_task(&mut base, &settings, &stat);
+        assert_eq!(task.new.len(), 3, "重学应返回本组的新词");
+        let dict = base.study_dict().expect("当前词典");
+        assert_eq!(dict.last_learn_index, 7, "重学应回到本组开始处");
+        assert!(!dict.complete, "恢复起点后仍有可学新词，不能保持已完成标记");
+    }
+
+    /// 结算按本轮任务实际的新词还原扫描终点：任务生成后忽略集合变化
+    /// （练习中把刚学的词标为已掌握）时，不能按新集合重数而多跨一个词、
+    /// 跳过只有下一轮才会出现的新词（PR #71 审查）。
+    #[test]
+    fn settle_uses_the_round_task_words_when_the_ignore_set_changed() {
+        let mut base = base_with(0, 12, 0);
+        for index in [3usize, 7, 11] {
+            base.simple_words.push(format!("word{index:02}"));
+        }
+        let settings = SettingState {
+            ignore_simple_word: true,
+            ..SettingState::default()
+        };
+        let mut session = PracticeSession::with_flow(
+            WordPracticeMode::System,
+            flow_for_mode(WordPracticeMode::System),
+        );
+        session.task_words.new = vec![
+            Word::new("word00"),
+            Word::new("word01"),
+            Word::new("word02"),
+        ];
+        let mut stat = PracticeState {
+            new_word_number: 3,
+            ..PracticeState::default()
+        };
+        // 练习中把本轮第一个词标为已掌握：忽略集合变了，但本轮任务只有 0/1/2。
+        base.known_mut()
+            .expect("应存在「已掌握」词典")
+            .words
+            .push(Word::new("word00"));
+        session.settle(&mut base, &settings, &mut stat, 0);
+        let dict = base.study_dict().expect("当前词典");
+        assert_eq!(
+            dict.last_learn_index, 3,
+            "结算应按本轮任务的扫描终点 3 推进，不能按新忽略集合数到 5"
+        );
+        assert!(!dict.complete, "后面还有可学新词，不能提前置完成");
+    }
+
+    /// 已学完词库的复习轮（`new_word_number == 0`）点「重学」不能把
+    /// `complete` 清掉：恢复起点之后已经没有可学新词。
+    #[test]
+    fn relearning_a_review_only_round_keeps_a_completed_dictionary_complete() {
+        let mut base = base_with(0, 12, 12);
+        base.study_dict_mut().expect("当前词典").complete = true;
+        let settings = SettingState::default();
+        let mut session = PracticeSession::with_flow(
+            WordPracticeMode::Review,
+            flow_for_mode(WordPracticeMode::Review),
+        );
+        session.task_words.review = vec![Word::new("word00")];
+        let mut stat = PracticeState::default();
+        session.settle(&mut base, &settings, &mut stat, 0);
+        assert_eq!(base.study_dict().unwrap().last_learn_index, 12);
+
+        let task = session.create_repeat_task(&mut base, &settings, &stat);
+        assert_eq!(task.review.len(), 1, "重学应返回本轮复习词");
+        let dict = base.study_dict().expect("当前词典");
+        assert_eq!(dict.last_learn_index, 12);
+        assert!(
+            dict.complete,
+            "已学完词库的复习轮重学后应保持 complete，不能清成未完成"
+        );
     }
 }
