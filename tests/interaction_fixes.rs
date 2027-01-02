@@ -1229,11 +1229,14 @@ fn leaving_practice_early_keeps_the_time_spent() {
     let mut app = app::build_for_test(fixture.paths(), fixture.cli()).unwrap();
     app.start_practice();
     let mut now = typewords_tui::domain::timer::now_ms();
+    app.on_tick(now);
+    let aligned = app.stat.spend;
     for _ in 0..10 {
         now += 1000;
         app.on_tick(now);
     }
-    assert_eq!(app.stat.spend, 10_000, "练习应累计 10 秒");
+    assert_eq!(app.stat.spend - aligned, 10_000, "练习应累计 10 秒");
+    let expected = app.stat.spend;
 
     // 中途退出：统计留在断点缓存里，还没落盘。
     app.leave_practice();
@@ -1242,7 +1245,7 @@ fn leaving_practice_early_keeps_the_time_spent() {
 
     // 续练：接着上次那一轮，累计的用时不能归零。
     app.start_practice();
-    assert_eq!(app.stat.spend, 10_000, "续练时断点里的用时应当保留");
+    assert_eq!(app.stat.spend, expected, "续练时断点里的用时应当保留");
 }
 
 /// 练完一整轮（结算）后，中途退出攒下的时长要落进词典统计。

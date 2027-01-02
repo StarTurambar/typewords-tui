@@ -164,7 +164,7 @@ panic 钩子的组合顺序不能变：crash 的钩子在 main 里最先安装�
 | 顺序 | 逻辑 | 细节 |
 | --- | --- | --- |
 | 1 | Toast 过期 | 所有 Toast 的 until <= now 时清空；渲染侧只显示未过期项 |
-| 2 | 练习计时 | 单词练习：screen == Practice 且有 session 时每满 1000 ms 调 timer::tick（空闲 180 秒自动暂停），本次确实累计时长且跨过 30 秒整数倍时调度防抖保存。文章跟打：screen == ArticlePractice 且有 article_practice 时同样按 1000 ms 累加 spend；暂停时只推进 last_timer_tick，不累计。单词测试页也单独累计 spend |
+| 2 | 练习计时 | 单词练习：screen == Practice 且有 session 时每次 on_tick 按距上次结算的实际 elapsed 调 timer::tick（空闲 180 秒自动暂停，只累计到活动截止时刻），本次确实累计时长且跨过 30 秒区间边界时调度防抖保存。文章跟打：screen == ArticlePractice 且有 article_practice 时同样按实际 elapsed 累加 spend；暂停时只推进 last_timer_tick，不累计。单词测试页也单独按实际 elapsed 累计 spend |
 | 3 | 键入定时 | 练习页构造 TypingContext 并调 typing.on_tick，处理自动下一词、重复练习、错误清空等定时器 |
 | 4 | 防抖保存 | pending_practice_save / pending_article_save 到期时立即落盘 |
 
@@ -333,7 +333,7 @@ FSRS（fsrs.rs + scheduler.rs）：
 
 计时与统计（timer.rs + statistics.rs）：
 
-- timer 以 1 秒节拍累加片段；180 秒无操作自动暂停；跨天时按本地自然日拆分片段。
+- timer 按每次结算的实际 elapsed（毫秒）累加片段与 spend，不足 1 秒的余量留到下次；180 秒无操作自动暂停，只累计到活动截止时刻；跨天时按本地自然日拆分片段。
 - flush_stat_to_store 在结算时把 PracticeState 写入 dict.statistics；跨天会话按 start / middle / end 角色拆分，计数只归开始日，时长按天累加。
 - daily_totals 遍历全部词典的 statistics，按本地日期聚合；计数只取 single / start / 缺失角色的记录，避免跨天重复。
 - 中途退出时统计留在缓存；开新一轮或清空进度时用 flush_practice_stats 兜底，stats_recorded 保证同一轮只记一次。

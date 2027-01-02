@@ -502,6 +502,11 @@ impl App {
         } else {
             Screen::Home
         };
+        // 帮助页期间不计时：返回键入页时把基准对齐到此刻，避免把看帮助的
+        // 整段时间算进练习用时。
+        if matches!(screen, Screen::Practice | Screen::ArticlePractice) {
+            self.last_timer_tick = crate::domain::timer::now_ms();
+        }
         self.set_screen(screen);
     }
 

@@ -187,28 +187,37 @@ pub fn resume(state: &mut PracticeState, now: i64) {
 pub enum TickResult {
     /// 计时暂停中，未累加。
     Paused,
-    /// 正常累加 1 秒。
+    /// 正常累加实际经过的时长。
     Ticked,
     /// 因空闲自动暂停。
     IdlePaused,
 }
 
-/// 每秒 tick：累计 spend 并维护最后片段。
-pub fn tick(state: &mut PracticeState, last_activity: i64, now: i64) -> TickResult {
+/// 结算从 `last_tick` 到 `now` 的计时：按实际经过的毫秒数累计 `spend`
+/// 并维护最后片段。
+///
+/// `last_activity` 起空闲满 [`IDLE_TIMEOUT_MS`] 时只累计到空闲截止时刻
+/// 并自动暂停；暂停中调用不累加（返回 [`TickResult::Paused`]）。
+pub fn tick(state: &mut PracticeState, last_activity: i64, last_tick: i64, now: i64) -> TickResult {
     if state.timer_paused {
         return TickResult::Paused;
     }
-    if now - last_activity >= IDLE_TIMEOUT_MS {
+    // 时钟回拨：已经结算过的时间不能倒退，本次也不重复累计。
+    let last_tick = last_tick.min(now);
+    if now.saturating_sub(last_activity) >= IDLE_TIMEOUT_MS {
+        let idle_deadline = last_activity.saturating_add(IDLE_TIMEOUT_MS).min(now);
+        state.spend += (idle_deadline - last_tick).max(0);
         if let Some(last) = state.segments.last_mut() {
-            last[1] = (last_activity + IDLE_TIMEOUT_MS).min(now).max(last[0]);
+            last[1] = idle_deadline.max(last[0]).max(last[1]);
         }
         state.timer_paused = true;
         state.timer_pause_reason = Some("auto_idle".to_string());
         return TickResult::IdlePaused;
     }
-    state.spend += 1000;
+    state.spend += now - last_tick;
     if let Some(last) = state.segments.last_mut() {
-        last[1] = now;
+        // 片段的终点不能被拉早：已累计的时长与片段总长要对得上。
+        last[1] = now.max(last[0]).max(last[1]);
     }
     TickResult::Ticked
 }
@@ -682,8 +691,70 @@ mod tests {
             state.segments
         );
 
-        assert_eq!(tick(&mut state, 900, 1_900), TickResult::Ticked);
+        assert_eq!(tick(&mut state, 900, 900, 1_900), TickResult::Ticked);
         assert_eq!(state.spend, 1_000);
         assert_eq!(state.segments.last(), Some(&[900, 1_900]));
+    }
+
+    /// 计时按实际经过的毫秒数累计，不再把每次 tick 当成固定 1 秒。
+    #[test]
+    fn tick_accumulates_the_actual_elapsed_milliseconds() {
+        let mut state = PracticeState {
+            segments: vec![[10_000, 10_000]],
+            ..PracticeState::default()
+        };
+        let mut last_tick = 10_000;
+        let mut now = 10_000;
+        for step in [150, 250, 700, 1_100, 333] {
+            now += step;
+            assert_eq!(
+                tick(&mut state, now, last_tick, now),
+                TickResult::Ticked,
+                "{step}ms 步进应正常累计"
+            );
+            last_tick = now;
+        }
+        assert_eq!(state.spend, 2_533, "累计值应等于实际经过的毫秒数");
+        assert_eq!(state.segments, vec![[10_000, 12_533]], "片段终点应同步推进");
+    }
+
+    /// 空闲自动暂停只累计到最后一次活动后的 3 分钟，之后的空闲不记；
+    /// 暂停中的后续 tick 既不累计也不挪动片段。
+    #[test]
+    fn tick_counts_only_the_active_part_before_idle_pause() {
+        let mut state = PracticeState {
+            segments: vec![[0, 0]],
+            ..PracticeState::default()
+        };
+        let now = IDLE_TIMEOUT_MS + 5_000;
+
+        assert_eq!(
+            tick(&mut state, 0, 0, now),
+            TickResult::IdlePaused,
+            "超过空闲阈值应自动暂停"
+        );
+        assert_eq!(state.spend, IDLE_TIMEOUT_MS, "只累计到活动截止时刻");
+        assert_eq!(state.segments, vec![[0, IDLE_TIMEOUT_MS]]);
+        assert!(state.timer_paused);
+        assert_eq!(state.timer_pause_reason.as_deref(), Some("auto_idle"));
+
+        assert_eq!(tick(&mut state, 0, now, now + 10_000), TickResult::Paused);
+        assert_eq!(state.spend, IDLE_TIMEOUT_MS, "暂停后不应再累计");
+        assert_eq!(state.segments, vec![[0, IDLE_TIMEOUT_MS]]);
+    }
+
+    /// 时钟回拨不会把已累计的时长或片段终点改小，也不会重复累计。
+    #[test]
+    fn tick_does_not_shrink_spend_or_segments_when_the_clock_goes_back() {
+        let mut state = PracticeState {
+            segments: vec![[0, 0]],
+            ..PracticeState::default()
+        };
+        assert_eq!(tick(&mut state, 1_000, 0, 1_000), TickResult::Ticked);
+        assert_eq!(state.spend, 1_000);
+
+        assert_eq!(tick(&mut state, 900, 1_000, 900), TickResult::Ticked);
+        assert_eq!(state.spend, 1_000, "回拨期间不应累计或扣减");
+        assert_eq!(state.segments, vec![[0, 1_000]], "片段终点不能倒退");
     }
 }

@@ -1414,8 +1414,13 @@ fn word_test_tracks_its_own_elapsed_time() {
     press(&mut app, KeyCode::Enter);
     let base = typewords_tui::domain::timer::now_ms();
     app.on_tick(base);
+    let aligned = app.stat.spend;
     app.on_tick(base + 3_000);
-    assert!(app.stat.spend > 0, "普通练习应累计用时");
+    assert_eq!(
+        app.stat.spend - aligned,
+        3_000,
+        "普通练习应按实际经过的 3 秒累计，而不是固定记 1 秒"
+    );
 
     // 离开练习后再开单词测试
     app.leave_practice();
@@ -1425,12 +1430,17 @@ fn word_test_tracks_its_own_elapsed_time() {
     assert_eq!(app.screen, app::Screen::WordTest);
     assert_eq!(app.word_test_spend, 0, "单词测试应从零开始计时");
 
-    // 计时器按秒推进：每个满 1000ms 的 tick 记 1000ms。
+    // 单词测试也按实际经过的时长推进：先对齐基准，再验证两秒增量。
     let base = typewords_tui::domain::timer::now_ms();
     app.on_tick(base);
+    let aligned = app.word_test_spend;
     app.on_tick(base + 1_000);
     app.on_tick(base + 2_000);
-    assert_eq!(app.word_test_spend, 2000, "单词测试应累计自己的用时");
+    assert_eq!(
+        app.word_test_spend - aligned,
+        2_000,
+        "单词测试应累计自己的用时"
+    );
 }
 
 /// 「重学本组」要重学当前这一组，而不是下一组。
